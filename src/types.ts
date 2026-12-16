@@ -7,6 +7,8 @@ import type { McpHttpHandler, McpServerFactory } from '@modelcontextprotocol/ser
  * is served at `/vault/mcp`.
  */
 export interface Plugin {
+  start?(): void;
+  stop?(): Promise<void>;
   /** Display name, used in logs and the health endpoint. */
   name: string;
   /** Mount segment. Must not contain slashes. */

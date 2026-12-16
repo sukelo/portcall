@@ -31,7 +31,7 @@ const PAGE_ROWS = 100;
 const MAX_PAGES = 70;
 
 /** US venues, in the order a bare symbol is looked for. */
-const US_EXCHANGES = ['NAS', 'AMS', 'NYS'] as const;
+export const US_EXCHANGES = ['NAS', 'AMS', 'NYS'] as const;
 
 /** One bar: date, then OHLC and volume, exactly as KIS spells them. */
 export type Bar = [string, string, string, string, string, string];
@@ -115,7 +115,7 @@ export function createHistoryStore(options: HistoryOptions): HistoryStore {
   /**
    * Whether what is stored still matches what KIS is serving.
    *
-   * A split restates every earlier close, so a disagreement on any shared
+   * A split restates every earlier close, so a disagreement on a closed
    * date means the whole stored series is stale, not just that one bar. No
    * shared date at all answers nothing, so it counts as agreement and the
    * gap is filled instead.
@@ -124,6 +124,8 @@ export function createHistoryStore(options: HistoryOptions): HistoryStore {
     const byDate = new Map(stored.map((bar) => [bar[0], bar]));
     for (const bar of fresh) {
       const held = byDate.get(bar[0]);
+      // The head is still forming intraday. It is always upserted below.
+      if (bar === fresh.at(-1)) continue;
       if (held !== undefined && held[4] !== bar[4]) return false;
     }
     return true;

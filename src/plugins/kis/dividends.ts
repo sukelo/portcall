@@ -107,6 +107,114 @@ const RIGHTS_COUNTRIES = { US: 'US', CN: 'CN', HK: 'HK', JP: 'JP', VN: 'VN' } as
 /** How many symbols one call will walk. Each one costs two KIS requests. */
 const MAX_DIVIDEND_SYMBOLS = 20;
 
+async function declared(
+  client: KisClient,
+  from: string,
+  to: string,
+  type: keyof typeof RIGHT_TYPES,
+  forSymbol: string,
+) {
+  const pages = await client.getAll(ENDPOINTS.rights, {
+    RGHT_TYPE_CD: RIGHT_TYPES[type],
+    // Record date rather than a subscription window: a dividend has no
+    // subscription, so `03` and `04` return nothing for one.
+    INQR_DVSN_CD: '02',
+    INQR_STRT_DT: from,
+    INQR_END_DT: to,
+    PDNO: forSymbol,
+    PRDT_TYPE_CD: '',
+  });
+  return collect(pages, 'output', DIVIDEND_FIELDS);
+}
+
+export async function dividendSchedule(
+  client: KisClient,
+  symbols: string[],
+  from: string,
+  to: string,
+  type: keyof typeof RIGHT_TYPES = 'dividend',
+  country: keyof typeof RIGHTS_COUNTRIES = 'US',
+  calendar = true,
+) {
+  const holdings = [];
+  for (const forSymbol of symbols) {
+    const dividends = await declared(client, from, to, type, forSymbol);
+    // The calendar is asked for a wider range than the amounts, because
+    // its range is on the announcement date. See CALENDAR_LOOKBACK_DAYS.
+    const all = calendar
+      ? asRows(
+          (
+            await client.get(ENDPOINTS.rightsCalendar, {
+              NCOD: RIGHTS_COUNTRIES[country],
+              SYMB: forSymbol,
+              ST_YMD: daysBefore(from, CALENDAR_LOOKBACK_DAYS),
+              ED_YMD: to,
+            })
+          )['output1'],
+          CALENDAR_FIELDS,
+        )
+      : [];
+    // ICE files splits, mergers and ticker changes in the same list. A
+    // stock split has no business in an answer about dividends.
+    const events = (type === 'dividend' ? all.filter((event) => event['event'] === CASH_DIVIDEND) : all).map(
+      withPrecision,
+    );
+
+    // The two calls agree on the local record date and on nothing else,
+    // so that is the join. A miss leaves the dates off rather than
+    // guessing at them.
+    const matched = new Set<number>();
+    const withDates = dividends.map((row) => {
+      const index = events.findIndex(
+        (event, at) =>
+          !matched.has(at) && event['recordDate'] !== '' && event['recordDate'] === row['localRecordDate'],
+      );
+      if (index === -1) return row;
+      matched.add(index);
+      const event = events[index]!;
+      return { ...row, exDividendDate: event['exDividendDate'], payDate: event['payDate'] };
+    });
+
+    // What is left over is three different things, and they are not
+    // interchangeable.
+    const horizon = to.slice(0, 6);
+    const scheduled: Record<string, unknown>[] = [];
+    const unpriced: Record<string, unknown>[] = [];
+
+    for (const [at, event] of events.entries()) {
+      if (matched.has(at)) continue;
+      const on = typeof event['recordDate'] === 'string' ? event['recordDate'] : '';
+
+      if (on === '') {
+        // A placeholder, with only a month to go on. Once that month is
+        // past the real schedule has been published and this row is the
+        // superseded draft of a dividend already listed above — SOXL
+        // carries three of them, all pointing at months gone by.
+        const when = String(event['payDate'] ?? '') || String(event['exDividendDate'] ?? '');
+        if (when !== '' && when.slice(0, 6) >= horizon) scheduled.push(event);
+      } else if (on > to) {
+        // Announced, not yet paid. The half the amounts cannot answer.
+        scheduled.push(event);
+      } else if (on >= from) {
+        // Inside the window, and the amount feed did not return it. Not
+        // an artefact — the two sources disagree, and ICE is the one with
+        // more: it reports SOXL dividends in March and June that the
+        // rights list has nothing for. Dropping these would quietly
+        // understate a year's income, which is the failure this tool
+        // exists to avoid, so they are surfaced without an amount rather
+        // than left out.
+        unpriced.push(event);
+      }
+      // Older than the window: only there because the calendar was
+      // widened to catch the announcement. Not reported.
+    }
+
+    holdings.push({ symbol: forSymbol, dividends: withDates, scheduled, unpriced });
+  }
+
+  return holdings;
+}
+
 export function registerDividendTools(server: McpServer, client: KisClient): void {
   server.registerTool(
     'overseas_dividends',
@@ -125,15 +233,21 @@ export function registerDividendTools(server: McpServer, client: KisClient): voi
         type: z
           .enum(Object.keys(RIGHT_TYPES) as [keyof typeof RIGHT_TYPES])
           .default('dividend')
-          .describe('`all` also returns splits, mergers and the rest, where the per-share amount is not populated.'),
+          .describe(
+            '`all` also returns splits, mergers and the rest, where the per-share amount is not populated.',
+          ),
         country: z
           .enum(Object.keys(RIGHTS_COUNTRIES) as [keyof typeof RIGHTS_COUNTRIES])
           .default('US')
-          .describe('Which market the ex-dividend and payment dates are looked up in. Applies to every symbol asked for.'),
+          .describe(
+            'Which market the ex-dividend and payment dates are looked up in. Applies to every symbol asked for.',
+          ),
         calendar: z
           .boolean()
           .default(true)
-          .describe('Look up the ex-dividend and payment dates. Ignored without `symbols`: ICE is queried one ticker at a time.'),
+          .describe(
+            'Look up the ex-dividend and payment dates. Ignored without `symbols`: ICE is queried one ticker at a time.',
+          ),
       }),
       annotations: READ_ONLY,
     },
@@ -141,99 +255,12 @@ export function registerDividendTools(server: McpServer, client: KisClient): voi
       const from = startDate ?? daysAgo(365);
       const to = endDate ?? today();
 
-      const declared = async (forSymbol: string) => {
-        const pages = await client.getAll(ENDPOINTS.rights, {
-          RGHT_TYPE_CD: RIGHT_TYPES[type],
-          // Record date rather than a subscription window: a dividend has no
-          // subscription, so `03` and `04` return nothing for one.
-          INQR_DVSN_CD: '02',
-          INQR_STRT_DT: from,
-          INQR_END_DT: to,
-          PDNO: forSymbol,
-          PRDT_TYPE_CD: '',
-        });
-        return collect(pages, 'output', DIVIDEND_FIELDS);
-      };
-
       if (symbols === undefined) {
-        const rows = await declared('');
+        const rows = await declared(client, from, to, type, '');
         return result(`${rows.length} declared between ${from} and ${to}`, { from, to, type, dividends: rows });
       }
 
-      const holdings = [];
-      for (const forSymbol of symbols) {
-        const dividends = await declared(forSymbol);
-        // The calendar is asked for a wider range than the amounts, because
-        // its range is on the announcement date. See CALENDAR_LOOKBACK_DAYS.
-        const all = calendar
-          ? asRows(
-              (await client.get(ENDPOINTS.rightsCalendar, {
-                NCOD: RIGHTS_COUNTRIES[country],
-                SYMB: forSymbol,
-                ST_YMD: daysBefore(from, CALENDAR_LOOKBACK_DAYS),
-                ED_YMD: to,
-              }))['output1'],
-              CALENDAR_FIELDS,
-            )
-          : [];
-        // ICE files splits, mergers and ticker changes in the same list. A
-        // stock split has no business in an answer about dividends.
-        const events = (type === 'dividend' ? all.filter((event) => event['event'] === CASH_DIVIDEND) : all).map(
-          withPrecision,
-        );
-
-        // The two calls agree on the local record date and on nothing else,
-        // so that is the join. A miss leaves the dates off rather than
-        // guessing at them.
-        const matched = new Set<number>();
-        const withDates = dividends.map((row) => {
-          const index = events.findIndex(
-            (event, at) =>
-              !matched.has(at) && event['recordDate'] !== '' && event['recordDate'] === row['localRecordDate'],
-          );
-          if (index === -1) return row;
-          matched.add(index);
-          const event = events[index]!;
-          return { ...row, exDividendDate: event['exDividendDate'], payDate: event['payDate'] };
-        });
-
-        // What is left over is three different things, and they are not
-        // interchangeable.
-        const horizon = to.slice(0, 6);
-        const scheduled: Record<string, unknown>[] = [];
-        const unpriced: Record<string, unknown>[] = [];
-
-        for (const [at, event] of events.entries()) {
-          if (matched.has(at)) continue;
-          const on = typeof event['recordDate'] === 'string' ? event['recordDate'] : '';
-
-          if (on === '') {
-            // A placeholder, with only a month to go on. Once that month is
-            // past the real schedule has been published and this row is the
-            // superseded draft of a dividend already listed above — SOXL
-            // carries three of them, all pointing at months gone by.
-            const when = String(event['payDate'] ?? '') || String(event['exDividendDate'] ?? '');
-            if (when !== '' && when.slice(0, 6) >= horizon) scheduled.push(event);
-          } else if (on > to) {
-            // Announced, not yet paid. The half the amounts cannot answer.
-            scheduled.push(event);
-          } else if (on >= from) {
-            // Inside the window, and the amount feed did not return it. Not
-            // an artefact — the two sources disagree, and ICE is the one with
-            // more: it reports SOXL dividends in March and June that the
-            // rights list has nothing for. Dropping these would quietly
-            // understate a year's income, which is the failure this tool
-            // exists to avoid, so they are surfaced without an amount rather
-            // than left out.
-            unpriced.push(event);
-          }
-          // Older than the window: only there because the calendar was
-          // widened to catch the announcement. Not reported.
-        }
-
-        holdings.push({ symbol: forSymbol, dividends: withDates, scheduled, unpriced });
-      }
-
+      const holdings = await dividendSchedule(client, symbols, from, to, type, country, calendar);
       const total = holdings.reduce((sum, held) => sum + held.dividends.length, 0);
       return result(`${total} declared across ${symbols.length} symbols between ${from} and ${to}`, {
         from,

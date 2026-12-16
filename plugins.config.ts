@@ -9,6 +9,7 @@ import { join } from 'node:path';
 
 import { Approvals } from './src/approval/service.js';
 import { openDatabase } from './src/db/database.js';
+import { telegramClient } from './src/telegram/client.js';
 import { telegramBot } from './src/telegram/bot.js';
 import { boolean, optional, required, config } from './src/config.js';
 import { kisPlugin } from './src/plugins/kis/index.js';
@@ -81,6 +82,19 @@ export const plugins: Plugin[] = [
           appKey: kisAppKey,
           appSecret: required('KIS_APP_SECRET'),
           account: kisAccount(),
+          stream: boolean('KIS_STREAM', false),
+          hts: optional('KIS_HTS_ID'),
+          sendReport:
+            tg && boolean('PORTCALL_INVESTMENT_DELIVERY', false)
+              ? async (text) => {
+                  const send = telegramClient(tg.token, new AbortController().signal, fetch);
+                  await send('sendMessage', {
+                    chat_id: tg.chat,
+                    text,
+                    link_preview_options: { is_disabled: true },
+                  });
+                }
+              : undefined,
           path: 'kis',
         }),
       ]),

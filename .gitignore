@@ -17,3 +17,4 @@ NOTES.local.md
 # Local SQLite state and journal files
 *.db
 *.db-*
+*.db.backup-*

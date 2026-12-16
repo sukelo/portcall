@@ -329,63 +329,45 @@ describe('the KIS plugin', () => {
     }
   });
 
-  test('serves quotations only until an account is configured', async () => {
-    const server = await startServer(credentials);
-    try {
-      const payload = await readRpc(await modernRequest(server.baseUrl, '/kis/mcp', 'tools/list'));
-      const tools = (payload.result as { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] }).tools;
-
-      // Prices are public; a portfolio is not. Exposing one must not expose the other.
-      assert.deepEqual(
-        tools.map((t) => t.name).sort(),
-        [
-          'fx_rate',
-          'overseas_daily_prices',
-          'overseas_dividends',
-          'overseas_history',
-          'overseas_index',
-          'overseas_orderbook',
-          'overseas_quote',
-          'overseas_quote_detail',
-        ],
-      );
-      // The list above is the whole surface: a tool that could place, amend or
-      // cancel an order is not registered, so it cannot be called. Everything
-      // that is registered says so to the client.
-      for (const tool of tools) {
-        assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name} must be marked read-only`);
-      }
-    } finally {
-      await server.stop();
-    }
+  test('portfolio preferences survive a patch and can be cleared without enabling external delivery', async()=>{
+    const server=await startServer({...credentials,KIS_ACCOUNT:'12345678-01'});
+    try{
+      const configure=async(args:Record<string,unknown>)=>{
+        const rpc=await readRpc(await modernRequest(server.baseUrl,'/kis/mcp','tools/call',{name:'portfolio_configure',arguments:args}));
+        return (rpc.result as {structuredContent:{watchlist:string[],delivery:boolean,settings:{reports:string[]}}}).structuredContent;
+      };
+      const current=await configure({watchlist:['qqq','QQQ'],settings:{reports:['close']}});
+      assert.deepEqual(current.watchlist,['QQQ']);
+      assert.equal(current.delivery,false);
+      const next=await configure({watchlist:[],settings:{paused:true}});
+      assert.deepEqual(next.watchlist,[]);
+      assert.deepEqual(next.settings.reports,['close']);
+    }finally{await server.stop()}
   });
-  test('adds the account tools once KIS_ACCOUNT is set, and still nothing that trades', async () => {
-    const server = await startServer({ ...credentials, KIS_ACCOUNT: '12345678-01' });
-    try {
-      const payload = await readRpc(await modernRequest(server.baseUrl, '/kis/mcp', 'tools/list'));
-      const tools = (payload.result as { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] }).tools;
 
-      assert.deepEqual(tools.map((t) => t.name).sort(), [
-        'fx_rate',
-        'overseas_balance',
-        'overseas_daily_prices',
-        'overseas_dividends',
-        'overseas_executions',
-        'overseas_history',
-        'overseas_holdings',
-        'overseas_index',
-        'overseas_orderbook',
-        'overseas_quote',
-        'overseas_quote_detail',
-        'overseas_realized_pnl',
-      ]);
-      for (const tool of tools) {
-        assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name} must be marked read-only`);
-      }
-    } finally {
-      await server.stop();
-    }
-  });
+  const publicTools = [
+    'fx_rate','overseas_daily_prices','overseas_dividends','overseas_history',
+    'overseas_index','overseas_orderbook','overseas_quote','overseas_quote_detail',
+    'us_backtest','us_correlation','us_index_minutes','us_indicators','us_industries',
+    'us_instrument','us_intraday','us_news','us_quotes','us_rankings','us_screen','us_settlement_dates'
+  ];
+  const privateTools = [
+    'overseas_balance','overseas_executions','overseas_holdings','overseas_realized_pnl',
+    'overseas_settled_balance','overseas_transactions','portfolio_configure','portfolio_dividends',
+    'portfolio_history','portfolio_preview','portfolio_settings','portfolio_summary','us_buying_power',
+    'us_order_status','us_realtime'
+  ];
+  for(const withAccount of [false,true]){
+    test(withAccount?'adds account inquiries and local preferences but no trading':'exposes only public data and analysis without an account',async()=>{
+      const server=await startServer({...credentials,...(withAccount?{KIS_ACCOUNT:'12345678-01'}:{})});
+      try{
+        const payload=await readRpc(await modernRequest(server.baseUrl,'/kis/mcp','tools/list'));
+        const tools=(payload.result as { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] }).tools;
+        assert.deepEqual(tools.map(t=>t.name).sort(),[...publicTools,...(withAccount?privateTools:[])].sort());
+        for(const tool of tools)assert.equal(tool.annotations?.readOnlyHint,tool.name!=='portfolio_configure',tool.name);
+      }finally{await server.stop()}
+    });
+  }
 
   test('a malformed account number stops the server rather than mounting half-configured', async () => {
     await assert.rejects(

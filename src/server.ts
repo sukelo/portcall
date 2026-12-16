@@ -196,6 +196,7 @@ const httpServer = createHttpServer((req: IncomingMessage, res: ServerResponse) 
 
 httpServer.listen(config.port, config.host, () => {
   bot?.start();
+  for(const plugin of plugins) plugin.start?.();
   log.info('portcall listening', {
     address: `http://${config.host}:${config.port}`,
     // Same reduction as the request lines: this banner lists every mount, so
@@ -214,9 +215,9 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     shuttingDown = true;
     log.info('shutting down', { signal });
 
-    const stopped = bot?.stop();
+    const stopped = [bot?.stop(),...plugins.map(plugin=>plugin.stop?.())];
     httpServer.close(() => {
-      Promise.allSettled([stopped, ...served.map((plugin) => plugin.handler.close())])
+      Promise.allSettled([...stopped, ...served.map((plugin) => plugin.handler.close())])
         .then(() => { db.close(); process.exit(0); })
         .catch(() => process.exit(1));
     });

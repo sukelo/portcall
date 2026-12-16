@@ -33,6 +33,13 @@ const migrations = [
   CREATE INDEX events_by_request ON approval_events(id);
   CREATE TABLE telegram_state(recipient TEXT PRIMARY KEY, offset INTEGER NOT NULL);
 `,
+`
+  CREATE TABLE portfolio_days(owner TEXT, day TEXT, snapshot TEXT NOT NULL, PRIMARY KEY(owner,day)) WITHOUT ROWID;
+  CREATE TABLE portfolio_trades(owner TEXT, day TEXT, trades TEXT NOT NULL, PRIMARY KEY(owner,day)) WITHOUT ROWID;
+  CREATE TABLE portfolio_settings(owner TEXT, name TEXT, value TEXT NOT NULL, PRIMARY KEY(owner,name)) WITHOUT ROWID;
+  CREATE TABLE investment_events(owner TEXT, id TEXT, at INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(owner,id)) WITHOUT ROWID;
+  CREATE INDEX investment_event_age ON investment_events(at);
+`,
 ];
 
 export function transaction<T>(db: DatabaseSync, work: () => T): T {

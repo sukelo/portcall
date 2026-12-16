@@ -14,7 +14,7 @@ import { dailyPrice } from './daily.js';
  * leading zeros), and `decimals` already says how many places the venue
  * quotes to.
  */
-const PRICE_FIELDS = {
+export const PRICE_FIELDS = {
   rsym: 'realtimeSymbol',
   zdiv: 'decimals',
   base: 'previousClose',

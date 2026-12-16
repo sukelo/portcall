@@ -64,6 +64,31 @@ export const ENDPOINTS = {
   // from different calls, and neither knows what is held: both are quotations.
   rights: { path: '/uapi/overseas-price/v1/quotations/period-rights', trId: 'CTRGT011R', cursor: '50' },
   rightsCalendar: { path: '/uapi/overseas-price/v1/quotations/rights-by-ice', trId: 'HHDFS78330900', cursor: null },
+  inquirePsamount: { path: '/uapi/overseas-stock/v1/trading/inquire-psamount', trId: 'TTTS3007R', cursor: null },
+  inquireNccs: { path: '/uapi/overseas-stock/v1/trading/inquire-nccs', trId: 'TTTS3018R', cursor: '200' },
+  orderResvList: { path: '/uapi/overseas-stock/v1/trading/order-resv-list', trId: 'TTTT3039R', cursor: '200' },
+  inquirePaymtStdrBalance: { path: '/uapi/overseas-stock/v1/trading/inquire-paymt-stdr-balance', trId: 'CTRP6010R', cursor: null },
+  inquirePeriodTrans: { path: '/uapi/overseas-stock/v1/trading/inquire-period-trans', trId: 'CTOS4001R', cursor: '100' },
+  countriesHoliday: { path: '/uapi/overseas-stock/v1/quotations/countries-holiday', trId: 'CTOS5011R', cursor: '' },
+  searchInfo: { path: '/uapi/overseas-price/v1/quotations/search-info', trId: 'CTPF1702R', cursor: null },
+  inquireTimeItemchartprice: { path: '/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice', trId: 'HHDFS76950200', cursor: null },
+  inquireTimeIndexchartprice: { path: '/uapi/overseas-price/v1/quotations/inquire-time-indexchartprice', trId: 'FHKST03030200', cursor: null },
+  quotInquireCcnl: { path: '/uapi/overseas-price/v1/quotations/inquire-ccnl', trId: 'HHDFS76200300', cursor: null },
+  marketCap: { path: '/uapi/overseas-stock/v1/ranking/market-cap', trId: 'HHDFS76350100', cursor: null },
+  newHighlow: { path: '/uapi/overseas-stock/v1/ranking/new-highlow', trId: 'HHDFS76300000', cursor: null },
+  priceFluct: { path: '/uapi/overseas-stock/v1/ranking/price-fluct', trId: 'HHDFS76260000', cursor: null },
+  tradeGrowth: { path: '/uapi/overseas-stock/v1/ranking/trade-growth', trId: 'HHDFS76330000', cursor: null },
+  tradePbmn: { path: '/uapi/overseas-stock/v1/ranking/trade-pbmn', trId: 'HHDFS76320010', cursor: null },
+  tradeTurnover: { path: '/uapi/overseas-stock/v1/ranking/trade-turnover', trId: 'HHDFS76340000', cursor: null },
+  tradeVol: { path: '/uapi/overseas-stock/v1/ranking/trade-vol', trId: 'HHDFS76310010', cursor: null },
+  updownRate: { path: '/uapi/overseas-stock/v1/ranking/updown-rate', trId: 'HHDFS76290000', cursor: null },
+  volumePower: { path: '/uapi/overseas-stock/v1/ranking/volume-power', trId: 'HHDFS76280000', cursor: null },
+  volumeSurge: { path: '/uapi/overseas-stock/v1/ranking/volume-surge', trId: 'HHDFS76270000', cursor: null },
+  newsTitle: { path: '/uapi/overseas-price/v1/quotations/news-title', trId: 'HHPSTH60100C1', cursor: null },
+  brknewsTitle: { path: '/uapi/overseas-price/v1/quotations/brknews-title', trId: 'FHKST01011801', cursor: null },
+  industryPrice: { path: '/uapi/overseas-price/v1/quotations/industry-price', trId: 'HHDFS76370100', cursor: null },
+  industryTheme: { path: '/uapi/overseas-price/v1/quotations/industry-theme', trId: 'HHDFS76370000', cursor: null },
+  inquireSearch: { path: '/uapi/overseas-price/v1/quotations/inquire-search', trId: 'HHDFS76410000', cursor: null },
 } as const satisfies Record<string, Endpoint>;
 
 const ALLOWED_PATHS = new Set<string>(Object.values(ENDPOINTS).map((e) => e.path));
@@ -179,6 +204,7 @@ export function createKisClient(options: KisClientOptions): KisClient {
     endpoint: Endpoint,
     params: Record<string, string>,
     continuation: string,
+    retry = true,
   ): Promise<{ body: Record<string, unknown>; trCont: string }> {
     assertReadable(endpoint);
 
@@ -204,9 +230,22 @@ export function createKisClient(options: KisClientOptions): KisClient {
       },
     });
 
+    if (retry && [429, 502, 503, 504].includes(response.status)) {
+      await response.body?.cancel();
+      await sleep(1000);
+      return request(endpoint, params, continuation, false);
+    }
+    if(retry&&response.status===500){
+      const error=await response.clone().json().catch(()=>null) as {msg_cd?:string}|null;
+      if(error?.msg_cd==='EGW00201'){
+        await response.body?.cancel();
+        await sleep(1000);
+        return request(endpoint,params,continuation,false);
+      }
+    }
     if (!response.ok) {
-      const detail = (await response.text().catch(() => '')).slice(0, 300);
-      throw new Error(`KIS ${endpoint.trId} responded ${response.status}: ${detail}`);
+      await response.body?.cancel();
+      throw new Error(`KIS ${endpoint.trId} responded ${response.status}`);
     }
 
     const body = (await response.json()) as Record<string, unknown>;

@@ -1,4 +1,3 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,16 +11,14 @@ import { registerTools } from './tools.js';
 import type { KisAccount } from './account.js';
 import { createTokenStore } from './token.js';
 
-export interface KisPluginOptions {
-  db: DatabaseSync;
-  /** App key from the KIS developer portal. */
-  appKey: string;
-  /** App secret paired with that key. */
-  appSecret: string;
-  /** Mount segment. Defaults to `kis`, serving `/kis/mcp`. */
+import { registerUS } from './us.js';
+import { registerScreen } from './screen.js';
+import { registerAnalysis } from '../../portfolio/analysis.js';
+import { portfolio, type InvestmentOptions } from '../../portfolio/runtime.js';
+
+export interface KisPluginOptions extends InvestmentOptions {
+  /** Mount segment. Defaults to kis. */
   path?: string;
-  /** Use the paper-trading domain. Quotation coverage there is thinner than on real. */
-  paper?: boolean;
   /**
    * Account to expose holdings, executions and realised P&L for. Omitted, the
    * plugin serves quotations only and nothing about a portfolio.
@@ -71,11 +68,22 @@ export function kisPlugin(options: KisPluginOptions): Plugin {
   // would be thrown away between calls.
   const history = createHistoryStore({ client, db: options.db, legacyDir: historyCacheDir });
 
+  const investments = account && portfolio(options, client, account, history);
   const factory = () => {
     const server = new McpServer({ name: 'portcall-kis', version: '0.1.0' });
     registerTools(server, client, account, history);
+    registerUS(server, client, account);
+    registerScreen(server, client);
+    registerAnalysis(server, history);
+    investments?.register(server);
     return server;
   };
 
-  return { name, path, handler: inProcess(name, factory), factory };
+  return {
+    name,
+    path,
+    handler: inProcess(name, factory),
+    factory,
+    ...(investments ? { start: investments.start, stop: investments.stop } : {}),
+  };
 }

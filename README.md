@@ -235,6 +235,13 @@ otherwise start reporting renames between unrelated ones.
 
 ### KIS
 
+[미국 주식 기능 및 맥사장 설정 가이드](docs/us-investing.md) covers the US market tools,
+daily SQLite records, analysis, alerts and report previews. Brokerage calls remain
+read-only. The local `portfolio_configure` tool writes preferences. Investment
+message delivery and streaming are disabled by default.
+
+#### Original quotation and account tools
+
 Quotation tools, which need no account: `overseas_quote`,
 `overseas_quote_detail`, `overseas_daily_prices`, `overseas_orderbook` (ten
 levels a side, with the session summary), `overseas_history` (long cached

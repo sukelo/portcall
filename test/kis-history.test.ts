@@ -130,6 +130,17 @@ describe('assembling a long history', () => {
 });
 
 describe('history that changed underneath the cache', () => {
+  test('an intraday change updates the head without rebuilding older pages', async () => {
+    const kis = fakeKis({ NAS: sessions(250, '20260918') });
+    const { store: history } = await store(kis.client);
+    await history.get({symbol:'SOXX'});
+    kis.venue('NAS').closes.set('20260918',350);
+    const fresh=await history.get({symbol:'SOXX'});
+    assert.equal(fresh.fetched,1);
+    assert.equal(fresh.bars.length,250);
+    assert.equal(fresh.bars.at(-1)![4],'350.00');
+  });
+
   test('a split restates every close, so the cache is rebuilt rather than trusted', async () => {
     // This is the "big event" that makes stale history wrong rather than
     // merely short: adjusted prices are restated all the way back, and the

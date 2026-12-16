@@ -84,7 +84,7 @@ describe('KIS client', () => {
     );
   });
 
-  test('an HTTP failure keeps the status and an excerpt of the body', async () => {
+  test('an HTTP failure retains status without leaking the body', async () => {
     const { client } = clientAnswering({ error: 'gateway' }, 502);
 
     await assert.rejects(
@@ -100,7 +100,7 @@ describe('KIS client', () => {
         assert.match(endpoint.trId, /R$/, `${name} must be an inquiry tr_id`);
       } else {
         // The quotation namespace has no ordering call to be confused with.
-        assert.match(endpoint.path, /^\/uapi\/overseas-price\/v1\/quotations\//, `${name} is in no known read namespace`);
+        assert.match(endpoint.path, /^\/uapi\/(?:overseas-price\/v1\/quotations|overseas-stock\/v1\/(?:ranking|quotations))\//, `${name} is in no known read namespace`);
       }
     }
   });

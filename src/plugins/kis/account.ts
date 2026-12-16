@@ -223,8 +223,68 @@ const PNL_TOTAL_FIELDS = {
   exrt: 'fxRate',
 } as const;
 
+export function accountParams(account: KisAccount) {
+  return { CANO: account.cano, ACNT_PRDT_CD: account.productCode };
+}
+
+export async function balance(
+  client: KisClient,
+  account: KisAccount,
+  report: 'krw' | 'foreign',
+  country: 'all' | 'us' | 'hk' | 'cn' | 'jp' | 'vn',
+) {
+  const identity = accountParams(account);
+  const body = await client.get(ENDPOINTS.balance, {
+    ...identity,
+    // Note the flag is the other way round here than in
+    // `overseas_realized_pnl`: this endpoint reads 01 as won, that one
+    // reads 02 as won. Confirmed against the live API, not the docs.
+    WCRC_FRCR_DVSN_CD: report === 'krw' ? '01' : '02',
+    NATN_CD: { all: '000', us: '840', hk: '344', cn: '156', jp: '392', vn: '704' }[country],
+    TR_MKET_CD: '00',
+    INQR_DVSN_CD: '00',
+  });
+
+  const totalsSource = Array.isArray(body['output3']) ? body['output3'][0] : body['output3'];
+  return {
+    reportedIn: report,
+    country,
+    positions: asRows(body['output1'], BALANCE_POSITION_FIELDS),
+    currencies: asRows(body['output2'], BALANCE_CURRENCY_FIELDS),
+    totals: rename(totalsSource, BALANCE_TOTAL_FIELDS),
+  };
+}
+
+export async function realized(
+  client: KisClient,
+  account: KisAccount,
+  from: string,
+  to: string,
+  report: 'krw' | 'foreign',
+  exchange?: string,
+  symb?: string,
+) {
+  const pages = await client.getAll(ENDPOINTS.realizedPnl, {
+    ...accountParams(account),
+    OVRS_EXCG_CD: exchange ?? '',
+    NATN_CD: '',
+    CRCY_CD: '',
+    PDNO: symb ?? '',
+    INQR_STRT_DT: from,
+    INQR_END_DT: to,
+    WCRC_FRCR_DVSN_CD: report === 'krw' ? '02' : '01',
+  });
+  return {
+    from,
+    to,
+    reportedIn: report,
+    disposals: collect(pages, 'output1', PNL_ROW_FIELDS),
+    totals: lastObject(pages, 'output2', PNL_TOTAL_FIELDS),
+  };
+}
+
 export function registerAccountTools(server: McpServer, client: KisClient, account: KisAccount): void {
-  const identity = { CANO: account.cano, ACNT_PRDT_CD: account.productCode };
+  const identity = accountParams(account);
 
   server.registerTool(
     'overseas_holdings',
@@ -267,33 +327,12 @@ export function registerAccountTools(server: McpServer, client: KisClient, accou
           .enum(['krw', 'foreign'])
           .default('krw')
           .describe('Report amounts converted to won, or in the traded currency'),
-        country: z
-          .enum(['all', 'us', 'hk', 'cn', 'jp', 'vn'])
-          .default('all')
-          .describe('Limit to one country'),
+        country: z.enum(['all', 'us', 'hk', 'cn', 'jp', 'vn']).default('all').describe('Limit to one country'),
       }),
       annotations: READ_ONLY,
     },
     async ({ report, country }) => {
-      const body = await client.get(ENDPOINTS.balance, {
-        ...identity,
-        // Note the flag is the other way round here than in
-        // `overseas_realized_pnl`: this endpoint reads 01 as won, that one
-        // reads 02 as won. Confirmed against the live API, not the docs.
-        WCRC_FRCR_DVSN_CD: report === 'krw' ? '01' : '02',
-        NATN_CD: { all: '000', us: '840', hk: '344', cn: '156', jp: '392', vn: '704' }[country],
-        TR_MKET_CD: '00',
-        INQR_DVSN_CD: '00',
-      });
-
-      const totalsSource = Array.isArray(body['output3']) ? body['output3'][0] : body['output3'];
-      const data = {
-        reportedIn: report,
-        country,
-        positions: asRows(body['output1'], BALANCE_POSITION_FIELDS),
-        currencies: asRows(body['output2'], BALANCE_CURRENCY_FIELDS),
-        totals: rename(totalsSource, BALANCE_TOTAL_FIELDS),
-      };
+      const data = await balance(client, account, report, country);
       return result(
         `${data.positions.length} positions, ${data.currencies.length} currencies, total assets ${String(data.totals['totalAssets'] ?? '?')}`,
         data,
@@ -359,23 +398,7 @@ export function registerAccountTools(server: McpServer, client: KisClient, accou
     async ({ startDate, endDate, exchange, symbol: symb, report }) => {
       const from = startDate ?? startOfYear();
       const to = endDate ?? today();
-      const pages = await client.getAll(ENDPOINTS.realizedPnl, {
-        ...identity,
-        OVRS_EXCG_CD: exchange ?? '',
-        NATN_CD: '',
-        CRCY_CD: '',
-        PDNO: symb ?? '',
-        INQR_STRT_DT: from,
-        INQR_END_DT: to,
-        WCRC_FRCR_DVSN_CD: report === 'krw' ? '02' : '01',
-      });
-      const data = {
-        from,
-        to,
-        reportedIn: report,
-        disposals: collect(pages, 'output1', PNL_ROW_FIELDS),
-        totals: lastObject(pages, 'output2', PNL_TOTAL_FIELDS),
-      };
+      const data = await realized(client, account, from, to, report, exchange, symb);
       return result(
         `${data.disposals.length} disposals between ${from} and ${to}, realised ${String(data.totals['realizedPnl'] ?? '?')}`,
         data,

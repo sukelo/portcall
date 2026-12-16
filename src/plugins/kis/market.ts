@@ -32,7 +32,7 @@ const CURRENCIES = {
 } as const;
 
 /** Overseas indices this endpoint serves. The leading dot is not a pattern — it is only on the Dow. */
-const INDICES = {
+export const INDICES = {
   '.DJI': '다우존스 산업평균',
   COMP: '나스닥 종합',
   NDX: '나스닥 100',
@@ -114,7 +114,7 @@ const range = {
   endDate: yyyymmdd.optional().describe('Last date, YYYYMMDD. Defaults to today.'),
 };
 
-async function chart(
+export async function chart(
   client: KisClient,
   market: 'N' | 'X',
   code: string,

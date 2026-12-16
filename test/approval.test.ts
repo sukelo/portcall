@@ -26,7 +26,7 @@ test('atomic decisions, expiry, interrupted execution and backup recovery', asyn
       throw new Error('rollback');
     }),
   );
-  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()!['n'], 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()!['n'], 2);
   let now = 1;
   let calls = 0;
   const service = new Approvals(db, 'a', 10, () => now);
