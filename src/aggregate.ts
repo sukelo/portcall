@@ -40,28 +40,6 @@ export function aggregateTools(
   const owners = new Map<string, Plugin>();
   const reported = new Set<string>();
 
-  /** Record ownership of what a plugin listed, and return the part it kept. */
-  function claim(plugin: Plugin, tools: Tool[]): Tool[] {
-    const kept: Tool[] = [];
-    for (const tool of tools) {
-      const owner = owners.get(tool.name);
-      if (owner !== undefined && owner !== plugin) {
-        if (!reported.has(tool.name)) {
-          reported.add(tool.name);
-          log.error('duplicate tool name at the root mount', {
-            tool: tool.name,
-            kept: owner.name,
-            dropped: plugin.name,
-          });
-        }
-        continue;
-      }
-      owners.set(tool.name, plugin);
-      kept.push(tool);
-    }
-    return kept;
-  }
-
   return (ctx: McpRequestContext): Server => {
     const server = new Server(serverInfo, { capabilities: { tools: {} } });
     const links = new Map<Plugin, Promise<Upstream>>();
@@ -84,18 +62,40 @@ export function aggregateTools(
       const settled = await Promise.allSettled(
         plugins.map(async (plugin) => {
           const listed = await (await connect(plugin)).call('tools/list', {});
-          return claim(plugin, Array.isArray(listed['tools']) ? (listed['tools'] as Tool[]) : []);
+          return Array.isArray(listed['tools']) ? (listed['tools'] as Tool[]) : [];
         }),
       );
 
+      // allSettled preserves registration order. Publish owners only after
+      // discovery finishes so a concurrent call never sees a partial list.
       const tools: Tool[] = [];
       settled.forEach((outcome, index) => {
-        if (outcome.status === 'fulfilled') tools.push(...outcome.value);
-        else {
+        const plugin = plugins[index]!;
+        if (outcome.status === 'rejected') {
           log.error('plugin could not list its tools at the root mount', {
-            plugin: plugins[index]?.name,
+            plugin: plugin.name,
             error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
           });
+          return;
+        }
+        for (const tool of outcome.value) {
+          const owner = owners.get(tool.name);
+          if (owner && owner !== plugin) {
+            // A recovered earlier plugin can reclaim a name. A temporary
+            // failure must never redirect a known tool to a later plugin.
+            const keepOwner = plugins.indexOf(owner) < index;
+            if (!reported.has(tool.name)) {
+              reported.add(tool.name);
+              log.error('duplicate tool name at the root mount', {
+                tool: tool.name,
+                kept: keepOwner ? owner.name : plugin.name,
+                dropped: keepOwner ? plugin.name : owner.name,
+              });
+            }
+            if (keepOwner) continue;
+          }
+          owners.set(tool.name, plugin);
+          tools.push(tool);
         }
       });
       return tools;

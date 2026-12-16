@@ -1,5 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 
 import { McpServer } from '@modelcontextprotocol/server';
 import type { McpRequestContext } from '@modelcontextprotocol/server';
@@ -90,6 +91,47 @@ describe('aggregateTools', () => {
       await link.close();
     }
   });
+
+  for (const initiallyDown of [false, true]) {
+    test(`registration order wins when the first plugin ${initiallyDown ? 'recovers' : 'answers last'}`, async () => {
+      const first = fake('first', ['shared']);
+      const build = first.factory;
+      let down = initiallyDown;
+      first.factory = async (ctx) => {
+        if (down) throw new Error('temporarily unavailable');
+        await setImmediate();
+        return build(ctx);
+      };
+      const { connect } = await open([first, fake('second', ['shared'])]);
+      async function listedOwner() {
+        const link = await connect();
+        try {
+          const { tools } = await link.call('tools/list', {});
+          return (tools as { description: string }[]).map((tool) => tool.description);
+        } finally {
+          await link.close();
+        }
+      }
+      if (down) {
+        assert.deepEqual(await listedOwner(), ['second:shared']);
+        down = false;
+      }
+      assert.deepEqual(await listedOwner(), ['first:shared']);
+      const link = await connect();
+      try {
+        const result = await link.call('tools/call', { name: 'shared', arguments: {} });
+        assert.deepEqual(result.content, [{ type: 'text', text: 'first/shared' }]);
+      } finally {
+        await link.close();
+      }
+
+      // Once known, an unavailable owner must not silently switch on failure.
+      down = true;
+      assert.deepEqual(await listedOwner(), []);
+      down = false;
+      assert.deepEqual(await listedOwner(), ['first:shared']);
+    });
+  }
 
   test('a plugin that cannot be built does not hide the others', async () => {
     const broken = fake('broken', [], () => {

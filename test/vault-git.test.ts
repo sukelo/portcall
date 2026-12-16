@@ -88,7 +88,7 @@ let vault: string;
 let plain: string;
 let harness: Harness;
 
-/** Commit everything, at a fixed moment: `rev-list --before` reads committer dates. */
+/** Commit everything, at a fixed moment: `rev-list --min-age` reads committer dates. */
 async function snapshot(at: string, message: string): Promise<void> {
   await run('git', ['-C', vault, 'add', '-A']);
   await run('git', ['-C', vault, 'commit', '-q', '-m', message], {
@@ -232,10 +232,12 @@ describe('vault_changes', () => {
   });
 
   test('treats a start before the first snapshot as the empty vault', async () => {
-    const { data } = await harness.call('vault_changes', { since: '2026-01-01' });
-    assert.equal(data.window.from, null);
-    const statuses = new Set(data.notes.map((note: { status: string }) => note.status));
-    assert.deepEqual([...statuses], ['added']);
+    for (const since of ['1969-12-31', '2026-01-01']) {
+      const { data } = await harness.call('vault_changes', { since });
+      assert.equal(data.window.from, null);
+      const statuses = new Set(data.notes.map((note: { status: string }) => note.status));
+      assert.deepEqual([...statuses], ['added']);
+    }
   });
 
   test('refuses a date git cannot read instead of answering with now', async () => {
@@ -249,11 +251,25 @@ describe('vault_changes', () => {
     assert.equal(isError, false);
   });
 
-  test('says what it made of the date it was given', async () => {
-    const { data } = await harness.call('vault_changes', { since: '2026-09-02' });
-    // git reads a near miss like `last tuseday` as a real date rather than
-    // failing, so the only defence left is showing what it read.
-    assert.match(data.window.sinceResolved, /^2026-09-02T/);
+  test('resolves both calendar dates to local midnight and reports the instants in UTC', async () => {
+    const { data } = await harness.call('vault_changes', { since: '2026-09-02', until: '2026-09-06' });
+    assert.equal(data.window.sinceResolved, new Date(2026, 8, 2).toISOString());
+    assert.equal(data.window.untilResolved, new Date(2026, 8, 6).toISOString());
+    assert.equal(data.attachments[0].path, 'attachments/shot.png');
+  });
+
+  test('rejects an impossible calendar date', async () => {
+    const { isError } = await harness.call('vault_changes', { since: '2026-02-29' });
+    assert.equal(isError, true);
+  });
+
+  test('includes a snapshot at the exact requested second and excludes it one second earlier', async () => {
+    const { data } = await harness.call('vault_changes', {
+      since: '2026-09-05T00:59:59Z',
+      until: '2026-09-05T10:00:00+09:00',
+    });
+    assert.equal(data.window.untilResolved, '2026-09-05T01:00:00.000Z');
+    assert.equal(data.attachments[0].path, 'attachments/shot.png');
   });
 });
 

@@ -15,7 +15,7 @@ import type { Plugin } from './src/types.js';
 
 /**
  * KIS credentials are optional: a host that has not set them up mounts the
- * vault alone rather than failing to boot on a missing variable.
+ * vault and MacBook plugins without KIS.
  */
 const kisAppKey = optional('KIS_APP_KEY');
 

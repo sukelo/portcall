@@ -7,17 +7,13 @@ The name is a nautical pun: *port call* — `port` (harbour / network port) + `c
 
 ## What it is
 
-Portcall listens on one HTTP port and mounts one or more MCP servers at separate
-paths:
+Portcall serves the [plugins](#plugins) on one HTTP port. Clients can
+connect to each plugin separately or use `PORTCALL_ALIAS_ROOT_MCP=*` to
+reach all tools through `/mcp`. The individual routes stay available.
 
-```
-/vault/mcp   → mcpvault (Obsidian vault)
-/healthz     → liveness + mount list
-```
-
-Each mount is an independent MCP endpoint. Clients register them separately —
-there is no tool aggregation, so no name collisions and no namespacing scheme to
-maintain.
+`/healthz` reports liveness. The detailed health response includes the
+mounted routes and blocked client count when the caller meets the
+configured path and authentication requirements.
 
 Exposing the port beyond localhost is deliberately out of scope. Put a tunnel,
 reverse proxy, or nothing at all in front of it; Portcall binds to `127.0.0.1`
@@ -87,7 +83,8 @@ its owner.
 | Mount | Serves |
 |---|---|
 | `/vault/mcp` | `@bitbonsai/mcpvault` over the Obsidian vault at `PORTCALL_VAULT_PATH`, plus image and history tools |
-| `/kis/mcp` | Korea Investment & Securities overseas-stock quotations, read-only |
+| `/macbook/mcp` | `macbook_status` and per-app memory use through `macbook_memory_apps` |
+| `/kis/mcp` | Read-only Korea Investment & Securities market data with API credentials, plus portfolio queries with an account |
 
 ### Vault images
 
@@ -194,6 +191,13 @@ A vault that is not a git repository gets none of these, the way the KIS mount
 serves quotations only until an account is configured. A listed tool that
 always fails is worse than one that was never listed.
 
+For `vault_changes`, `note_diff` and `note_at`, a date like `2026-09-05`
+means midnight at the start of that day in the server's time zone. Each
+endpoint uses the latest snapshot at or before that instant. To compare
+successive midnights, use `2026-09-05` and `2026-09-06`. For an exact time,
+include the offset, as in `2026-09-05T10:00:00+09:00`. The resolved times
+in `vault_changes` are UTC and can fall on the previous calendar day.
+
 #### Why a window is not a list of commits
 
 Snapshots are taken on a timer, so a commit boundary is where the clock fell
@@ -209,14 +213,11 @@ resolution — which is the question a commit boundary is actually good for
 - **A Korean path comes back escaped.** By default git prints anything
   outside ASCII as `"\355\225\234..."`, which then matches no file in the
   vault. Every call sets `core.quotePath=false`.
-- **git does not reject a date it cannot read.** `--before=<value>` falls back
-  to the current time, so a typo would be answered with *nothing changed*
-  rather than with the typo — the worst shape an error can take. The value
-  goes through `rev-parse --since` first and one that comes back as now is
-  refused, which is what happens to `지난주` or `yesterdya`. What cannot be
-  caught is a near miss git half-understands: `last tuseday` quietly becomes a
-  real date. So the moment a date resolved to is reported in the answer, where
-  a wrong reading is at least visible.
+- **Git can interpret a typo as the current time.** Portcall validates
+  calendar dates directly. For other date expressions it checks the timestamp
+  from `rev-parse --since` and rejects values that resolve to the present or
+  future. Git can still assign a plausible date to a typo like `last tuseday`.
+  Check the resolved times in `vault_changes` when using relative dates.
 - **A note renamed after the window closed.** Inside that window the note only
   ever had its old name, so asking by the name it has today would report no
   change across its entire earlier life — and disagree with `note_history`,
@@ -429,6 +430,7 @@ All host-specific values come from the environment.
 |---|---|---|
 | `PORTCALL_VAULT_PATH` | *(required)* | Absolute path to the Obsidian vault to serve |
 | `PORTCALL_VAULT_IMPORT_DIRS` | *(unset)* | Colon-separated folders `write_image` may copy from, `~/` expanded. Unset means none |
+| `PORTCALL_MACBOOK_APPS` | `true` | Set to `off` to hide running app names by disabling `macbook_memory_apps` |
 | `PORTCALL_PORT` | `7100` | TCP port |
 | `PORTCALL_HOST` | `127.0.0.1` | Bind interface |
 | `PORTCALL_TOKEN` | *(unset)* | Static bearer token. Unset means no authentication |
@@ -448,11 +450,12 @@ All host-specific values come from the environment.
 
 `PORTCALL_ALIAS_ROOT_MCP=*` makes `/mcp` one server carrying every plugin's
 tools, so a single connector reaches all of them and a plugin added later
-needs no new registration. The per-plugin mounts stay, for a client that
-should see only one. Tool names are shared at that level: if two plugins
-claim one, the earlier plugin keeps it and the other's is left out of the
-listing, with an error in the log. Only tools are forwarded — a plugin that
-grows resources or prompts has to be taught to the root mount first.
+needs no new registration. The root forwards tools only. If two plugins
+list the same name, the first in `plugins.config.ts` wins regardless of
+response time. Portcall logs the conflict once. If that plugin was down
+during initial discovery, it takes priority on the next successful listing.
+Once its ownership is known, an outage hides the tool from the root list
+until recovery. Calls to that name never fall back to a later plugin.
 
 `PORTCALL_TOKEN` gates every mount with `Authorization: Bearer <token>`. Note
 that some MCP clients — Claude's custom connector UI among them — offer no way
@@ -541,6 +544,8 @@ than an error.
 ```
 src/
   server.ts            HTTP entry point, wiring, health, shutdown
+  aggregate.ts         combined tool listing and dispatch at /mcp
+  guard.ts             client rate limits and authentication lockouts
   routes.ts            mount resolution and URL normalisation
   auth.ts              bearer token check
   config.ts            environment parsing
@@ -548,6 +553,7 @@ src/
   types.ts             the Plugin interface
   adapters/
     inProcess.ts       library-factory adapter
+    upstream.ts        in-memory MCP transport for combined tools
   plugins/
     vault/             mcpvault plus image and history tools
       index.ts         plugin factory
@@ -556,15 +562,20 @@ src/
       git.ts           vault_changes, note_history, note_diff, note_at
       media.ts         format sniffing, header dimensions, sips re-encoding
       paths.ts         vault confinement, walking, embed/frontmatter/canvas refs
-    kis/               Korea Investment quotations (read-only)
+    macbook/           Mac status and app memory usage
+    kis/               Korea Investment market and account data (read-only)
       index.ts         plugin factory, process-lifetime token store and client
       client.ts        quotation allowlist, headers, throttle, error mapping
       history.ts       cached long price series, paging, split detection
       token.ts         access-token cache (memory + disk)
-      tools.ts         the quotation tools
+      tools.ts         quotation and account tools
 plugins.config.ts      which plugins mount at which paths
 test/
   integration.test.ts  black-box tests against the built server
+  aggregate.test.ts    root tool ownership, conflicts and recovery
+  guard.test.ts        blocking, expiry and request limits
+  log.test.ts          diagnostic header handling
+  macbook-*.test.ts    status parsing and tool responses
   routes.test.ts       mount resolution
   auth.test.ts         bearer token check
   kis-token.test.ts    token caching, single-flight, restart reload

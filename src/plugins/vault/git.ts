@@ -111,8 +111,12 @@ async function resolveRev(vaultPath: string, value: string): Promise<Point> {
   const exact = await tryGit(vaultPath, ['rev-parse', '--verify', '--quiet', `${value}^{commit}`]);
   if (exact !== undefined && exact.trim() !== '') return { commit: exact.trim(), label: value };
 
-  const resolved = new Date((await assertDate(vaultPath, value)) * 1000).toISOString();
-  const at = (await git(vaultPath, ['rev-list', '-1', `--before=${value}`, 'HEAD'])).trim();
+  // Resolve once so relative dates cannot drift between reporting and lookup.
+  const seconds = await resolveDate(vaultPath, value);
+  const resolved = new Date(seconds * 1000).toISOString();
+  // Git treats a negative --min-age as an unsigned timestamp.
+  if (seconds < 0) return { label: value, resolved };
+  const at = (await git(vaultPath, ['rev-list', '-1', `--min-age=${seconds}`, 'HEAD'])).trim();
   return at === '' ? { label: value, resolved } : { commit: at, label: value, resolved };
 }
 
@@ -130,7 +134,14 @@ async function resolveRev(vaultPath: string, value: string): Promise<Point> {
  * becomes a real date, quietly. So the moment is returned and reported in the
  * answer, where a wrong reading is at least visible.
  */
-async function assertDate(vaultPath: string, value: string): Promise<number> {
+async function resolveDate(vaultPath: string, value: string): Promise<number> {
+  // Git fills in the current time for a bare date. Use local midnight
+  // explicitly, validating first because Date rolls impossible days forward.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    if (!z.iso.date().safeParse(value).success) throw new Error(`Invalid calendar date: ${value}`);
+    return new Date(`${value}T00:00:00`).getTime() / 1000;
+  }
+
   const asked = Math.floor(Date.now() / 1000);
   const parsed = /--max-age=(\d+)/.exec(await git(vaultPath, ['rev-parse', `--since=${value}`]));
   if (parsed === null || Number(parsed[1]) >= asked - 2) {
@@ -337,12 +348,13 @@ function parseTouchTimes(output: string): Map<string, string> {
   return times;
 }
 
+const historyPoint = z.string().min(1).describe(
+  'A revision, timestamp, relative date (3 days ago), or YYYY-MM-DD at local midnight on the server.',
+);
+
 const changesSchema = z.object({
-  since: z
-    .string()
-    .min(1)
-    .describe('Start of the window: a date (`2026-09-14`), a relative one (`3 days ago`, `last monday`), or a revision.'),
-  until: z.string().min(1).optional().describe('End of the window, in the same forms. Defaults to now.'),
+  since: historyPoint,
+  until: historyPoint.optional().describe('End in the same forms as since. Defaults to now.'),
   limit: z.number().int().min(1).max(500).optional().describe('Maximum rows per section. Defaults to 50.'),
 });
 
@@ -510,8 +522,8 @@ function noteHistoryTool(options: HistoryToolOptions): ExtraTool<z.infer<typeof 
 
 const diffSchema = z.object({
   path: z.string().min(1).describe('The note: a vault-relative path, or the name a link uses.'),
-  from: z.string().min(1).describe('The earlier point: a revision from note_history, or a date.'),
-  to: z.string().min(1).optional().describe('The later point, same forms. Defaults to now.'),
+  from: historyPoint,
+  to: historyPoint.optional().describe('End in the same forms as from. Defaults to now.'),
 });
 
 /** What changed in one note between two points. */
@@ -581,7 +593,7 @@ function noteDiffTool(options: HistoryToolOptions): ExtraTool<z.infer<typeof dif
 
 const atSchema = z.object({
   path: z.string().min(1).describe('The note: a vault-relative path, or the name a link uses.'),
-  rev: z.string().min(1).describe('Which point to read it at: a revision from note_history, or a date.'),
+  rev: historyPoint,
 });
 
 /** One note as it stood at a point in the history. */
