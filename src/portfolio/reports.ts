@@ -14,9 +14,10 @@ const labels = { open: '장 시작 전', close: '장 마감 후', week: '주간'
 export const kind = z.enum(['open', 'close', 'week', 'month']);
 const time = z.string().regex(/^(?:[01]\d|2[0-3])[0-5]\d$/);
 const times = z.object({ open: time, close: time, week: time, month: time });
+const defaultTimes = { open: '0900', close: '1630', week: '1700', month: '1800' };
 export const settings = z.object({
   paused: z.boolean().default(false),
-  times: times.default({ open: '0900', close: '1630', week: '1700', month: '1800' }),
+  times: times.default(defaultTimes),
   reports: z.array(kind).default([]),
   sections: z
     .array(z.enum(['balance', 'positions', 'indices', 'news', 'dividends', 'realized']))
@@ -79,19 +80,14 @@ export function quiet(c: Settings, time: string) {
   return a <= b ? time >= a && time < b : time >= a || time < b;
 }
 export function due(c: Settings, now: ReturnType<typeof marketClock>) {
+  if (!now.close) return [];
+  const minutes = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(2));
+  const shift = minutes(now.close) - minutes('1600');
   return [...new Set(c.reports)].filter((k) => {
-    const t = c.times[k];
-    const minutes = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(2));
-    const gap = minutes(now.time) - minutes(t);
-    return (
-      gap >= 0 &&
-      gap < 30 &&
-      (k === 'month'
-        ? daysBefore(now.date, -1).slice(0, 6) !== now.date.slice(0, 6)
-        : k === 'week'
-          ? now.weekday === 'Fri'
-          : !['Sat', 'Sun'].includes(now.weekday))
-    );
+    if ((k === 'week' && !now.weekEnd) || (k === 'month' && !now.monthEnd)) return false;
+    const offset = k !== 'open' && c.times[k] === defaultTimes[k] ? shift : 0;
+    const gap = minutes(now.time) - minutes(c.times[k]) - offset;
+    return gap >= 0 && gap < 30;
   });
 }
 const amount = (value: number, signed = false) =>

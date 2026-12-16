@@ -34,6 +34,7 @@ export interface InvestmentOptions {
   appSecret: string;
   hts?: string | undefined;
   stream?: boolean;
+  checkDelivery?: (() => Promise<boolean>) | undefined;
   sendReport?: ((text: string) => Promise<void>) | undefined;
 }
 
@@ -79,7 +80,8 @@ export function portfolio(
     (t) => {
       if (!options.sendReport || !t.price) return;
       const c = preferences();
-      if (quiet(c, marketClock().time)) return;
+      const now = marketClock();
+      if (!now.close || quiet(c, now.time)) return;
       for (const rule of c.rules)
         if (
           rule.symbol === t.symbol &&
@@ -94,8 +96,8 @@ export function portfolio(
     if (options.stream && !options.paper) await stream.sync(watch());
     if (stopped) return;
     if (
-      now.time >= '1610' &&
-      !['Sat', 'Sun'].includes(now.weekday) &&
+      now.close &&
+      now.time >= now.close.slice(0, 2) + '10' &&
       store.get('captured', '') !== now.date &&
       at.getTime() - store.get<number>('attempt', 0) >= 300000
     ) {
@@ -113,13 +115,23 @@ export function portfolio(
       at.getTime() - store.get<number>('backupAttempt', 0) > 3600000
     ) {
       store.set('backupAttempt', at.getTime());
-      await backupDay(options.db, at);
-      store.set('backup', now.date);
+      try {
+        await backupDay(options.db, at);
+        store.set('backup', now.date);
+        store.set('backupFailed', false);
+      } catch {
+        store.set('backupFailed', true);
+      }
     }
     const c = preferences();
     if (!options.sendReport || quiet(c, now.time) || stopped) return;
-    const reports = due(c, now).filter((k) => store.get<string>('last-' + k, '') !== now.date);
-    const check = c.rules.length && at.getTime() - store.get<number>('lastCheck', 0) >= c.intervalMinutes * 60000;
+    let reports = due(c, now).filter((k) => store.get<string>('last-' + k, '') !== now.date);
+    if (reports.length && options.checkDelivery && !(await options.checkDelivery())) {
+      for (const k of reports) store.blocked(k + '-' + now.date, at.getTime());
+      reports = [];
+    }
+    const check = now.close && c.rules.length &&
+      at.getTime() - store.get<number>('lastCheck', 0) >= c.intervalMinutes * 60000;
     if (!reports.length && !check) return;
     const s = await snapshot(client, account, at);
     for (const k of reports) {
@@ -136,6 +148,7 @@ export function portfolio(
   }
   function start() {
     if (timer) return;
+    store.recoverPending();
     const run = () => {
       if (running) return;
       running = tick(new Date())
@@ -172,6 +185,7 @@ export function portfolio(
     add('portfolio_settings', 'Read local watchlist, targets, schedules and alert rules', {}, async () => ({
       ...config(),
       events: store.events(),
+      backupFailed: store.get('backupFailed', false),
       backup: store.get('backup', null),
       captured: store.get('captured', null),
       captureFailed: store.get('captureFailed', false),

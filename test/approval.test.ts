@@ -198,6 +198,7 @@ test('real HTTP mounts share approval state and Hermes handles both decisions', 
   await writeFile(join(home, '.local/bin/hermes'), `#!${process.execPath}
     const fs = require('fs');
     const {kind, body} = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (kind === 'check') { console.log('{"ready":true}'); process.exit(0); }
     const id = body.text.includes('beta.md') ? 2 : 1;
     if (kind === 'approval') {
       const button = body.reply_markup.inline_keyboard[0][id-1].callback_data;

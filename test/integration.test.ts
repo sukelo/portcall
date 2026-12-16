@@ -161,6 +161,7 @@ describe('bearer authentication', () => {
     assert.equal(body.status, 'ok');
     assert.equal('mounts' in body, false);
     assert.equal('telegramDelivery' in body, false);
+    assert.equal('hermesCheck' in body, false);
   });
 
   test('the mount listing is served to a caller holding the token', async () => {
@@ -174,6 +175,7 @@ describe('bearer authentication', () => {
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal('mounts' in body, false);
     assert.equal('telegramDelivery' in body, false);
+    assert.equal('hermesCheck' in body, false);
   });
 
   test('a request without a token is refused', async () => {

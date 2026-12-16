@@ -308,3 +308,101 @@ test('local delivery consent follows the account, bot and private recipient acro
   store.bindDelivery(null);
   assert.equal(store.allowsDelivery(recipient), false);
 });
+
+test('NYSE holidays, shortened sessions and last trading days drive scheduled reports', () => {
+  const config = settings.parse({ reports: ['open', 'close', 'week', 'month'] });
+  const clock = (at: string) => marketClock(new Date(at + ':00Z'));
+  for (const date of ['2026-07-03', '2026-12-25', '2027-03-26', '2028-04-14']) {
+    const holiday = clock(date + 'T14:00');
+    assert.equal(holiday.session, 'closed');
+    assert.deepEqual(due(config, holiday), []);
+  }
+  assert.equal(clock('2026-12-24T17:59').session, 'regular');
+  assert.equal(clock('2026-12-24T18:00').session, 'after');
+  assert.deepEqual(due(config, clock('2026-12-24T18:30')), ['close']);
+  assert.deepEqual(due(config, clock('2026-12-24T19:00')), ['week']);
+  assert.deepEqual(due(config, clock('2026-12-24T21:30')), []);
+  assert.deepEqual(due(config, clock('2027-05-28T22:00')), ['month']);
+  assert.deepEqual(due(config, clock('2027-12-31T23:00')), ['month']);
+  assert.deepEqual(due(config, clock('2028-07-03T17:30')), ['close']);
+  const custom = mergeSettings(config, { times: { close: '1800' } });
+  assert.deepEqual(due(custom, clock('2026-12-24T23:00')), ['close']);
+  assert.equal(clock('2029-01-03T14:00').holidayAdjusted, false);
+});
+
+test('early capture and preflight retry stop after an uncertain delivery', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const store = portfolioStore(db, account);
+  store.set('settings', { reports: ['close'], sections: ['balance'] });
+  let ready = false, attempts = 0;
+  const p = portfolio({
+    db, appKey: 'test', appSecret: 'test',
+    checkDelivery: async () => ready,
+    sendReport: async () => { attempts++; throw Error('timeout'); },
+  }, client, account, history);
+  await p.tick(new Date('2026-12-24T18:09Z'));
+  assert.equal(store.history().length, 0);
+  await p.tick(new Date('2026-12-24T18:10Z'));
+  assert.equal(store.history().length, 1);
+  await p.tick(new Date('2026-12-24T18:30Z'));
+  assert.equal(store.events()[0]?.['state'], 'blocked');
+  assert.equal(attempts, 0);
+  ready = true;
+  await p.tick(new Date('2026-12-24T18:31Z'));
+  await p.tick(new Date('2026-12-24T18:32Z'));
+  await p.tick(new Date('2026-12-25T21:30Z'));
+  await p.stop();
+  assert.equal(store.history().length, 1);
+  assert.equal(attempts, 1);
+  assert.equal(store.events()[0]?.['state'], 'unknown');
+  assert.equal(store.claim('close-20261224', +at), false);
+  store.claim('interrupted', +at);
+  store.recoverPending();
+  assert.ok(store.events().every((e) => e['state'] === 'unknown'));
+});
+
+test('a failed recovery drill preserves the prior slot and cleans up scratch files', async (t) => {
+  const { backupDay, verifyRecovery } = await import('../src/db/backup.js');
+  const { mkdtemp, rm, readdir, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(tmpdir() + '/recovery-');
+  const file = dir + '/source.db';
+  const db = openDatabase(file);
+  t.after(async () => {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await backupDay(db, at);
+  const slot = file + '.backup-' + at.getUTCDay();
+  db.exec("PRAGMA foreign_keys=OFF; INSERT INTO approval_events VALUES('missing','broken',1)");
+  await assert.rejects(backupDay(db, at), /validation failed/);
+  await verifyRecovery(slot);
+  await writeFile(dir + '/invalid', 'invalid');
+  await assert.rejects(verifyRecovery(dir + '/invalid'));
+  assert.equal((await readdir(dir)).some((name) => name.startsWith('.')), false);
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='recovery_probe'").get(), undefined);
+});
+
+test('a blocked report can be sent once within its window but never after expiry', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const store = portfolioStore(db, account);
+  store.set('settings', { reports: ['close'], sections: ['balance'] });
+  let ready = false, sent = 0;
+  const p = portfolio({
+    db, appKey: 'test', appSecret: 'test',
+    checkDelivery: async () => ready,
+    sendReport: async () => { sent++; },
+  }, client, account, history);
+  await p.tick(at);
+  ready = true;
+  await p.tick(new Date(+at + 29 * 60000));
+  ready = false;
+  await p.tick(new Date(+at + 86400000));
+  ready = true;
+  await p.tick(new Date(+at + 86400000 + 30 * 60000));
+  await p.stop();
+  assert.equal(sent, 1);
+  assert.deepEqual(store.events().map((row) => row['state']), ['blocked', 'sent']);
+});

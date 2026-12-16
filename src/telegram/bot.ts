@@ -17,9 +17,33 @@ export function telegramBot(
   const hermes = hermesDelivery(config, signal, executable);
   let listening = false;
 
+  let checkedAt: number | null = null;
+  let ready = false;
+  let checking: Promise<boolean> | undefined;
+  function check() {
+    checking ??= hermes('check')
+      .then(() => true, () => false)
+      .then((ok) => {
+        if (!signal.aborted && (checkedAt === null || ready !== ok)) {
+          if (ok) log.info('Hermes default profile ready');
+          else log.warn('Hermes default profile check failed');
+        }
+        checkedAt = Date.now();
+        ready = ok;
+        checking = undefined;
+        return ok;
+      });
+    return checking;
+  }
+
   async function sendReport(text: string) {
     const body = { chat_id: config.chat, text, link_preview_options: { is_disabled: true } };
-    await hermes('report', body);
+    try {
+      await hermes('report', body);
+    } catch (error) {
+      log.warn('Hermes report delivery unconfirmed, automatic resend suppressed');
+      throw error;
+    }
   }
 
   async function deliver() {
@@ -69,6 +93,10 @@ export function telegramBot(
   let running: Promise<unknown> | undefined;
   return {
     sendReport,
+    check,
+    health() {
+      return { state: checkedAt === null ? 'checking' : ready ? 'ready' : 'unavailable', checkedAt };
+    },
     deliver,
     deliveryStatus() {
       try {
@@ -82,7 +110,10 @@ export function telegramBot(
       return listening ? 'hermes-listening' : 'hermes-offline';
     },
     start() {
-      running ??= loop(runHermes, 5000);
+      running ??= Promise.all([
+        loop(runHermes, 5000),
+        loop(async () => { await check(); }, 15 * 60000),
+      ]);
     },
     async stop() {
       controller.abort();

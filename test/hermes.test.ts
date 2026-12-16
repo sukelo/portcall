@@ -105,6 +105,7 @@ test('Hermes route sends reports, requests and receipts through the default prof
  const fs=require('fs');
  const e=JSON.parse(fs.readFileSync(0,'utf8'));
  if(process.argv.slice(2).join(' ')!=='--profile default portcall-deliver'||e.chat!==2||e.bot!==1)process.exit(1);
+ if(e.kind==='check'){console.log(JSON.stringify({ready:!fs.existsSync(__filename+'.offline')}));process.exit(0);}
  fs.appendFileSync(__filename+'.events',e.kind+'\\n');
  if(e.kind==='approval')fs.writeFileSync(__filename+'.button',e.body.reply_markup.inline_keyboard[0][1].callback_data);
  console.log(JSON.stringify({message_id:5,ok:true,mirrored:true}));
@@ -126,6 +127,13 @@ test('Hermes route sends reports, requests and receipts through the default prof
       assert.ok(f());
     };
     await wait(() => bot.status() === 'hermes-listening');
+    await wait(() => bot.health().state === 'ready');
+    await writeFile(file + '.offline', '');
+    assert.equal(await bot.check(), false);
+    assert.equal(bot.health().state, 'unavailable');
+    await rm(file + '.offline');
+    assert.equal(await bot.check(), true);
+    assert.equal(bot.health().state, 'ready');
     await assert.rejects(
       listenHermes(async () => true, path),
       /busy/,

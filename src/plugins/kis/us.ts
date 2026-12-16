@@ -1,3 +1,4 @@
+import { equityDay } from './calendar.js';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { result } from '../../shared/tools.js';
@@ -62,21 +63,23 @@ export function marketClock(at = new Date()) {
   );
   const time = parts['hour']! + parts['minute']!;
   const weekday = parts['weekday']!;
+  const date = parts['year']! + parts['month']! + parts['day']!;
+  const day = equityDay(date);
   const session =
-    ['Sat', 'Sun'].includes(weekday) || time < '0400' || time >= '2000'
+    !day.close || time < '0400' || time >= (day.close === '1300' ? '1700' : '2000')
       ? 'closed'
       : time < '0930'
         ? 'pre'
-        : time < '1600'
+        : time < day.close
           ? 'regular'
           : 'after';
   return {
-    date: parts['year']! + parts['month']! + parts['day']!,
+    date,
     time,
     weekday,
     session,
     timezone: 'America/New_York',
-    holidayAdjusted: false,
+    ...day,
   };
 }
 

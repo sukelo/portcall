@@ -90,6 +90,7 @@ export const plugins: Plugin[] = [
           account,
           stream: boolean('KIS_STREAM', false),
           hts: optional('KIS_HTS_ID'),
+          checkDelivery: bot?.check,
           sendReport: boolean('PORTCALL_INVESTMENT_DELIVERY', boundDelivery) ? bot?.sendReport : undefined,
           path: 'kis',
         }),

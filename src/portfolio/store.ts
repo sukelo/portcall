@@ -86,11 +86,18 @@ export function portfolioStore(db: DatabaseSync, account: KisAccount, paper = fa
       set('captured', s.date);
     });
   }
+  function recoverPending() {
+    db.prepare("UPDATE investment_events SET state='unknown' WHERE owner=? AND state='pending'").run(owner);
+  }
+  function blocked(id: string, at: number) {
+    db.prepare("INSERT OR IGNORE INTO investment_events VALUES(?,?,?,'blocked')").run(owner, id, at);
+  }
   function claim(id: string, at: number) {
     db.prepare('DELETE FROM investment_events WHERE at<?').run(at - 90 * 86400000);
     return (
-      db.prepare("INSERT OR IGNORE INTO investment_events VALUES(?,?,?,'pending')").run(owner, id, at).changes ===
-      1
+      db.prepare(`INSERT INTO investment_events VALUES(?,?,?,'pending')
+        ON CONFLICT(owner,id) DO UPDATE SET state='pending', at=excluded.at
+        WHERE investment_events.state='blocked'`).run(owner, id, at).changes === 1
     );
   }
   function finish(id: string, state: string) {
@@ -107,6 +114,6 @@ export function portfolioStore(db: DatabaseSync, account: KisAccount, paper = fa
       .all(owner, from, to)
       .flatMap((r) => JSON.parse(String(r['trades'])));
   }
-  return { get, set, bindDelivery, allowsDelivery, history, capture, claim, finish, events, trades };
+  return { get, set, bindDelivery, allowsDelivery, history, capture, recoverPending, blocked, claim, finish, events, trades };
 }
 export type Store = ReturnType<typeof portfolioStore>;

@@ -147,6 +147,7 @@ const httpServer = createHttpServer((req: IncomingMessage, res: ServerResponse) 
             // would tell a caller whether their guessing had been noticed.
             blockedClients: guard.blockedCount(now),
             telegram: bot?.status() ?? 'disabled',
+            hermesCheck: bot?.health() ?? null,
             telegramDelivery: bot?.deliveryStatus() ?? 'disabled',
           }
         : {}),

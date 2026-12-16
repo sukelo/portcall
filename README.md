@@ -460,6 +460,13 @@ value that is invalidated by a Portcall restart. Wait for expiry and request
 again if the original keyboard was already delivered. The health value
 `hermes-listening` means the local socket is ready. It cannot confirm the
 remote Telegram connection. `hermes-offline` means it is unavailable.
+Detailed health also reports `hermesCheck` with the last check time in Unix
+milliseconds and state (`checking`, `ready`, or `unavailable`). The default
+profile checks bot authentication and the pinned destination at startup,
+every 15 minutes and before scheduled reports. It sends no test message.
+Only a failed preflight can retry within the 30-minute schedule window.
+In `portfolio_settings`, `blocked` means no send was attempted and `unknown`
+means delivery is uncertain, including interrupted sends after a restart.
 
 Without a pinned Hermes route, protected operations are blocked and reports
 are disabled. The detailed health response shows delivery retries under
@@ -481,6 +488,12 @@ Vault, import roots and source checkout. Use a private directory. The file
 contains approval history, pending operations, the Hermes destination,
 authentication failures, active blocks and cached prices. The schema is
 migrated on startup. An unreadable or newer database stops startup.
+
+After daily capture, each rolling backup must pass a recovery drill on a
+disposable copy before replacing its slot. This includes integrity and foreign
+key checks, application table reads and a committed write read after reopening.
+Check `backupFailed` and the last successful capture date backed up in
+`portfolio_settings` before selecting a file.
 
 Use an SQLite online backup (for example, Node's `node:sqlite` backup API)
 to a new file in a private directory. Copying a live main file alone can
