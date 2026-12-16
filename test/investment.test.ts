@@ -9,7 +9,7 @@ import { portfolio } from '../src/portfolio/runtime.js';
 import { portfolioStore, snapshot } from '../src/portfolio/store.js';
 import { aligned, indicators, simulate, weights } from '../src/portfolio/analysis.js';
 import { performance, allocation } from '../src/portfolio/performance.js';
-import { due, quiet, settings, mergeSettings, patch } from '../src/portfolio/reports.js';
+import { render, alertText, due, quiet, settings, mergeSettings, patch } from '../src/portfolio/reports.js';
 import type { Bar, HistoryStore } from '../src/plugins/kis/history.js';
 
 const account = { cano: '11111111', productCode: '01' };
@@ -244,4 +244,67 @@ test('stream subscribes, handles ping and clears cached quotes when watchlist is
   await feed.sync([]);
   assert.equal(feed.price('QQQ'), undefined);
   assert.equal(ws.readyState, 3);
+});
+
+test('report keeps the New York observation time, period and account data separate', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const store = portfolioStore(db, account);
+  const s = await snapshot(client, account, at);
+  s.positions.push({ ...s.positions[0]!, symbol: 'SGOV', value: 101, pnl: -3 });
+  const c = settings.parse({ sections: ['balance', 'positions', 'realized'] });
+  const open = await render(client, store, s, c, 'open', account);
+  assert.match(open, /2026\.12\.16 16:30 뉴욕 기준/);
+  assert.ok(open.indexOf('SGOV') < open.indexOf('QQQ'));
+  assert.match(open, /\(-\$3.00\)/);
+  assert.doesNotMatch(open, /실현손익|대비 증감|조회 불가/);
+  const week = await render(client, store, s, c, 'week', account);
+  assert.match(week, /2026.12.10 ~ 2026.12.16/);
+  assert.match(week, /실현손익\n조회 불가/);
+  const month = await render(client, store, s, settings.parse({ sections: ['balance'] }), 'month', account);
+  assert.match(month, /2026.12.01 ~ 2026.12.16/);
+  assert.doesNotMatch(month, /SGOV|실현손익/);
+});
+
+test('a failed index preserves the remaining index and a missing rate stays missing', async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const mixed = {
+    ...client,
+    get: async (_e: unknown, p: Record<string, string>) => {
+      if (p['FID_INPUT_ISCD'] === 'SPX') throw Error('private provider detail');
+      return { output1: { ovrs_nmix_prpr: '1234.50', prdy_ctrt: '' }, output2: [] };
+    },
+  };
+  const text = await render(
+    mixed,
+    portfolioStore(db, account),
+    await snapshot(client, account, at),
+    settings.parse({ sections: ['indices'] }),
+    'close',
+    account,
+  );
+  assert.match(text, /조회 불가/);
+  assert.match(text, /나스닥 100  1,234.5/);
+  assert.doesNotMatch(text, /private|undefined|NaN|%/);
+  assert.match(
+    alertText({ symbol: 'QQQ', metric: 'changePct', threshold: -3, op: 'lte', cooldownMinutes: 60 }, -3.25),
+    /전일 대비  -3.25%\n설정 조건  -3% 이하/,
+  );
+});
+
+test('local delivery consent follows the account, bot and private recipient across restarts', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const store = portfolioStore(db, account);
+  const recipient = '1:2:2';
+  assert.equal(store.allowsDelivery(recipient), false);
+  store.bindDelivery(recipient);
+  assert.equal(portfolioStore(db, account).allowsDelivery(recipient), true);
+  assert.equal(store.allowsDelivery('3:2:2'), false);
+  assert.equal(store.allowsDelivery('1:4:4'), false);
+  assert.equal(portfolioStore(db, { ...account, productCode: '02' }).allowsDelivery(recipient), false);
+  assert.equal(portfolioStore(db, account, true).allowsDelivery(recipient), false);
+  store.bindDelivery(null);
+  assert.equal(store.allowsDelivery(recipient), false);
 });

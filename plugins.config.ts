@@ -9,6 +9,7 @@ import { join } from 'node:path';
 
 import { Approvals } from './src/approval/service.js';
 import { openDatabase } from './src/db/database.js';
+import { portfolioStore } from './src/portfolio/store.js';
 import { telegramClient } from './src/telegram/client.js';
 import { telegramBot } from './src/telegram/bot.js';
 import { boolean, optional, required, config } from './src/config.js';
@@ -64,6 +65,11 @@ const recipient = tg ? [tg.token.split(':')[0], tg.user, tg.chat].join(':') : un
 const approvals = new Approvals(db, recipient, config.approvalMs);
 export const bot = tg && telegramBot(db, approvals, tg);
 
+const account = kisAppKey ? kisAccount() : undefined;
+const boundDelivery = Boolean(
+  account && recipient && tg && tg.chat === tg.user && portfolioStore(db, account).allowsDelivery(recipient),
+);
+
 export const plugins: Plugin[] = [
   vaultPlugin({
     approvals,
@@ -81,11 +87,11 @@ export const plugins: Plugin[] = [
           db,
           appKey: kisAppKey,
           appSecret: required('KIS_APP_SECRET'),
-          account: kisAccount(),
+          account,
           stream: boolean('KIS_STREAM', false),
           hts: optional('KIS_HTS_ID'),
           sendReport:
-            tg && boolean('PORTCALL_INVESTMENT_DELIVERY', false)
+            tg && boolean('PORTCALL_INVESTMENT_DELIVERY', boundDelivery)
               ? async (text) => {
                   const send = telegramClient(tg.token, new AbortController().signal, fetch);
                   await send('sendMessage', {

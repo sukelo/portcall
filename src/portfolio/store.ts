@@ -45,6 +45,17 @@ export function portfolioStore(db: DatabaseSync, account: KisAccount, paper = fa
   function set(name: string, value: unknown) {
     db.prepare('INSERT OR REPLACE INTO portfolio_settings VALUES(?,?,?)').run(owner, name, JSON.stringify(value));
   }
+  // Local operator consent is scoped to this account and the existing approval recipient.
+  // Never expose the binding through portfolio_configure or portfolio_settings.
+  function deliveryBinding(recipient: string) {
+    return createHash('sha256').update(owner).update(recipient).digest('hex');
+  }
+  function bindDelivery(recipient: string | null) {
+    set('deliveryBinding', recipient === null ? null : deliveryBinding(recipient));
+  }
+  function allowsDelivery(recipient: string) {
+    return get<string | null>('deliveryBinding', null) === deliveryBinding(recipient);
+  }
   function history(from = '', to = '99999999'): Snapshot[] {
     return db
       .prepare('SELECT snapshot FROM portfolio_days WHERE owner=? AND day BETWEEN ? AND ? ORDER BY day')
@@ -96,6 +107,6 @@ export function portfolioStore(db: DatabaseSync, account: KisAccount, paper = fa
       .all(owner, from, to)
       .flatMap((r) => JSON.parse(String(r['trades'])));
   }
-  return { get, set, history, capture, claim, finish, events, trades };
+  return { get, set, bindDelivery, allowsDelivery, history, capture, claim, finish, events, trades };
 }
 export type Store = ReturnType<typeof portfolioStore>;

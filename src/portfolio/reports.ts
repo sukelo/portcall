@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { KisClient } from '../plugins/kis/client.js';
 import { marketClock, ticker, quote } from '../plugins/kis/us.js';
 import { realized, type KisAccount } from '../plugins/kis/account.js';
-import { chart } from '../plugins/kis/market.js';
+import { chart, INDICES } from '../plugins/kis/market.js';
 import { headlines } from '../plugins/kis/screen.js';
 import { daysBefore } from '../plugins/kis/dates.js';
 import type { HistoryStore } from '../plugins/kis/history.js';
@@ -94,7 +94,36 @@ export function due(c: Settings, now: ReturnType<typeof marketClock>) {
     );
   });
 }
-const usd = (v: number) => v.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const amount = (value: number, signed = false) =>
+  value.toLocaleString('en-US', { maximumFractionDigits: 2, signDisplay: signed ? 'exceptZero' : 'auto' });
+const usd = (value: number, signed = false) =>
+  value.toLocaleString('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    signDisplay: signed ? 'exceptZero' : 'auto',
+  });
+const dateLabel = (d: string) => d.slice(0, 4) + '.' + d.slice(4, 6) + '.' + d.slice(6);
+const sectionNames = {
+  balance: '내 계좌',
+  positions: '미국 주식',
+  indices: '주요 지수',
+  news: '최신 뉴스',
+  dividends: '배당락 일정',
+  realized: '해외주식 실현손익',
+};
+
+function message(blocks: string[][]) {
+  let text = '';
+  for (const block of blocks) {
+    for (const [i, line] of block.entries()) {
+      const next = (text ? (i ? '\n' : '\n\n') : '') + line;
+      if (text.length + next.length > 3950) return text + '\n… 나머지 항목 생략';
+      text += next;
+    }
+  }
+  return text;
+}
+
 export async function render(
   client: KisClient,
   store: Store,
@@ -103,72 +132,119 @@ export async function render(
   k: z.infer<typeof kind>,
   account: KisAccount,
 ) {
-  const lines = ['맥사장 · ' + labels[k] + ' 리포트', s.date + ' 미국 동부 기준'];
   const periodStart = k === 'month' ? s.date.slice(0, 6) + '01' : k === 'week' ? daysBefore(s.date, 6) : s.date;
   const extended = k === 'week' || k === 'month';
+  const { time } = marketClock(new Date(s.at));
+  const header = [
+    '맥사장 · ' + labels[k] + ' 리포트',
+    dateLabel(s.date) + ' ' + time.slice(0, 2) + ':' + time.slice(2) + ' 뉴욕 기준',
+  ];
+  if (extended) header.push('집계 기간  ' + dateLabel(periodStart) + ' ~ ' + dateLabel(s.date));
+  const blocks = [header];
   for (const section of new Set(c.sections)) {
+    if (section === 'realized' && k === 'open') continue;
+    const lines: string[] = [];
     try {
       if (section === 'balance') {
-        lines.push(
-          '총자산 환산 ' + usd(s.usd) + ' · ' + s.krw.toLocaleString('ko-KR') + '원',
-          '달러 예수금 ' + usd(s.cash),
-        );
-        const past = store.history('', daysBefore(s.date, 1));
-        const baseline =
-          k === 'month'
-            ? past.filter((d) => d.date.slice(0, 6) < s.date.slice(0, 6)).at(-1)
-            : k === 'week'
-              ? past.filter((d) => d.date <= daysBefore(s.date, 7)).at(-1)
-              : past.at(-1);
-        if (baseline) lines.push(baseline.date + ' 대비 자산 증감 ' + usd(performance([baseline, s]).changeUSD!));
+        lines.push('총자산  ' + usd(s.usd) + '  ·  ' + amount(s.krw) + '원');
+        const baseline = store.history('', daysBefore(periodStart, 1)).at(-1);
+        if (baseline)
+          lines.push(dateLabel(baseline.date) + ' 대비 증감  ' + usd(performance([baseline, s]).changeUSD!, true));
+        lines.push('달러 예수금  ' + usd(s.cash), '환산 기준  1달러당 ' + amount(s.fx) + '원');
       }
-      if (section === 'realized' && k !== 'open') {
+      if (section === 'realized') {
         const pnl = await realized(client, account, periodStart, s.date, 'krw');
         const total = pnl.totals['realizedPnl'];
         if (total != null && String(total).trim() && Number.isFinite(Number(total)))
-          lines.push(periodStart + '부터 해외주식 실현손익 ' + Number(total).toLocaleString('ko-KR') + '원');
+          lines.push(amount(Number(total), true) + '원');
+        else lines.push(pnl.disposals.length ? '합계 미제공' : '해당 기간 매도 내역 없음');
       }
       if (section === 'positions') {
-        lines.push('미국 보유 종목 · 평가손익');
-        for (const p of s.positions.slice(0, 20))
-          lines.push(p.symbol + '  ' + usd(p.value) + '  (' + usd(p.pnl) + ')');
-        if (s.positions.length > 20) lines.push('외 ' + (s.positions.length - 20) + '종목');
-      }
-      if (section === 'indices')
-        for (const index of c.indices) {
-          if (extended) {
-            const row = await benchmark(client, index, daysBefore(periodStart, 1), s.date);
-            if (row.priceChangePct !== null)
-              lines.push(index + ' 기간 등락률 ' + row.priceChangePct.toFixed(2) + '%');
-            continue;
-          }
-          const { head } = await chart(client, 'N', index, 'day');
-          if (head['last']) lines.push(index + '  ' + head['last'] + '  ' + head['changePercent'] + '%');
+        if (!s.positions.length) lines.push('보유 종목 없음');
+        else {
+          lines.push('종목 · 평가액 · 평가손익');
+          for (const p of s.positions.toSorted((a, b) => b.value - a.value).slice(0, 20))
+            lines.push(p.symbol + '  ' + usd(p.value) + '  (' + usd(p.pnl, true) + ')');
+          if (s.positions.length > 20) lines.push('외 ' + (s.positions.length - 20) + '종목');
         }
+      }
+      if (section === 'indices') {
+        for (const index of new Set(c.indices)) {
+          const name = INDICES[index];
+          try {
+            if (extended) {
+              const row = await benchmark(client, index, daysBefore(periodStart, 1), s.date);
+              if (row.priceChangePct !== null && Number.isFinite(row.priceChangePct)) {
+                lines.push(name + '  ' + amount(row.priceChangePct, true) + '%');
+                continue;
+              }
+            } else {
+              const { head } = await chart(client, 'N', index, 'day');
+              const last = Number(head['last']),
+                rate = Number(head['changePercent']);
+              if (last > 0 && Number.isFinite(last)) {
+                const signed =
+                  head['changeDirection'] === 'down' || head['changeDirection'] === 'lowerLimit'
+                    ? -Math.abs(rate)
+                    : rate;
+                const change =
+                  String(head['changePercent'] ?? '').trim() && Number.isFinite(rate)
+                    ? '  (' + amount(signed, true) + '%)'
+                    : '';
+                lines.push(name + '  ' + amount(last) + change);
+                continue;
+              }
+            }
+          } catch {
+            /* A missing index must not suppress the other benchmarks. */
+          }
+          lines.push(name + '  조회 불가');
+        }
+      }
       if (section === 'news') {
         const news = await headlines(client);
-        for (const row of news.slice(0, 3)) lines.push('· ' + String(row['title']).slice(0, 150));
+        for (const row of news.slice(0, 3))
+          lines.push('• ' + String(row['title']).replace(/\s+/g, ' ').slice(0, 150));
+        if (!lines.length) lines.push('조회된 제목 없음');
       }
       if (section === 'dividends') {
-        const data = await income(client, s, s.date, daysBefore(s.date, -31));
+        const end = daysBefore(s.date, -31);
+        const data = await income(client, s, s.date, end);
+        const events = new Set<string>();
         for (const h of data.estimates)
-          for (const row of [...h.dividends, ...h.scheduled, ...h.unpriced])
-            if (row['exDividendDate'] && String(row['exDividendDate']) >= s.date)
-              lines.push(h.symbol + ' 배당락 예정 ' + row['exDividendDate']);
+          for (const row of [...h.dividends, ...h.scheduled, ...h.unpriced]) {
+            const day = String(row['exDividendDate'] ?? '');
+            if (/^\d{8}$/.test(day) && !day.endsWith('00') && day >= s.date && day <= end)
+              events.add(dateLabel(day) + '  ' + h.symbol);
+          }
+        lines.push(...[...events].sort());
+        if (!lines.length) lines.push('향후 31일 내 확인된 일정 없음');
       }
     } catch {
-      const name = {
-        balance: '잔고',
-        positions: '보유 종목',
-        indices: '지수',
-        news: '뉴스',
-        dividends: '배당',
-        realized: '실현손익',
-      }[section];
-      lines.push(name + ' 조회 불가');
+      lines.push('조회 불가');
     }
+    if (lines.length) blocks.push([sectionNames[section], ...lines]);
   }
-  return lines.join('\n').slice(0, 4000);
+  return message(blocks);
+}
+
+type Rule = Settings['rules'][number];
+export function alertText(rule: Rule, value: number) {
+  const [name, unit] = {
+    price: ['현재가', '달러'],
+    changePct: ['전일 대비', '%'],
+    volumeRatio: ['전일 거래량 대비', '배'],
+    drawdownPct: ['고점 대비', '%'],
+    rsi: ['RSI', ''],
+    sma20GapPct: ['20일 이동평균 대비', '%'],
+    weightGapPct: ['목표 비중 대비', '%p'],
+    exDividendDays: ['배당락까지', '일'],
+  }[rule.metric] as [string, string];
+  return [
+    '맥사장 · ' + rule.symbol + ' 알림',
+    name + '  ' + amount(value) + unit,
+    '설정 조건  ' + rule.threshold + unit + ' ' + (rule.op === 'gte' ? '이상' : '이하'),
+  ].join('\n');
 }
 
 export async function evaluate(
@@ -233,18 +309,7 @@ export async function evaluate(
       matches.push({
         rule,
         value,
-        text:
-          '맥사장 · ' +
-          symbol +
-          ' ' +
-          metric +
-          ' ' +
-          value.toFixed(2) +
-          ' (' +
-          (op === 'gte' ? '≥' : '≤') +
-          ' ' +
-          threshold +
-          ')',
+        text: alertText(rule, value),
       });
   }
   return { matches, unavailable };

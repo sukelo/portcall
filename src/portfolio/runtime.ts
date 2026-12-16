@@ -14,7 +14,18 @@ import { realtime } from '../plugins/kis/realtime.js';
 import { portfolioStore, snapshot } from './store.js';
 import { weights } from './analysis.js';
 import { allocation, benchmark, performance, income } from './performance.js';
-import { settings, patch, mergeSettings, render, evaluate, kind, quiet, due, type Settings } from './reports.js';
+import {
+  settings,
+  patch,
+  mergeSettings,
+  alertText,
+  render,
+  evaluate,
+  kind,
+  quiet,
+  due,
+  type Settings,
+} from './reports.js';
 
 export interface InvestmentOptions {
   db: DatabaseSync;
@@ -75,7 +86,7 @@ export function portfolio(
           rule.metric === 'price' &&
           (rule.op === 'gte' ? t.price >= rule.threshold : t.price <= rule.threshold)
         )
-          alert(rule, '맥사장 · ' + t.symbol + ' $' + t.price, Date.now());
+          alert(rule, alertText(rule, t.price), Date.now());
     },
   );
   async function tick(at: Date) {
