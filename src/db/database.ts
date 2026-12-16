@@ -40,6 +40,10 @@ const migrations = [
   CREATE TABLE investment_events(owner TEXT, id TEXT, at INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY(owner,id)) WITHOUT ROWID;
   CREATE INDEX investment_event_age ON investment_events(at);
 `,
+  `CREATE TABLE hermes_route(
+    id INTEGER PRIMARY KEY CHECK(id=1), bot INTEGER NOT NULL CHECK(bot>0), chat INTEGER NOT NULL CHECK(chat>0)
+  );`,
+  'DROP TABLE telegram_state;',
 ];
 
 export function transaction<T>(db: DatabaseSync, work: () => T): T {

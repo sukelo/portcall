@@ -1,9 +1,5 @@
-import { execFileSync } from 'node:child_process';
-import { log } from './log.js';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { TelegramConfig } from './telegram/bot.js';
-
 /** Environment-derived settings. Nothing host-specific is baked into the source. */
 
 export function optional(name: string): string | undefined {
@@ -37,41 +33,8 @@ export function boolean(name: string, fallback: boolean): boolean {
   throw new Error(`${name} must be a boolean, got: ${raw}`);
 }
 
-function telegram(): TelegramConfig | undefined {
-  let token = optional('PORTCALL_TELEGRAM_TOKEN');
-  let userId = optional('PORTCALL_TELEGRAM_USER_ID');
-  let chatId = optional('PORTCALL_TELEGRAM_CHAT_ID');
-  if (!token && !userId && !chatId) {
-    // Only the launchd service may consume the personal bot's updates.
-    if (process.platform !== 'darwin' || process.ppid !== 1 ||
-        process.env['XPC_SERVICE_NAME'] !== 'com.portcall.gateway') return undefined;
-    try {
-      const secret = execFileSync('/usr/bin/security', [
-        'find-generic-password', '-a', 'approval', '-s', 'com.portcall.gateway.telegram', '-w',
-      ], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
-      [token, userId, chatId] = secret.trim().split('|');
-    } catch {
-      log.warn('Telegram keychain item unavailable. Approval requests disabled.');
-      return undefined;
-    }
-  }
-  const user = Number(userId);
-  const chat = Number(chatId);
-  if (
-    !token ||
-    !/^\d+:[\w-]+$/.test(token) ||
-    !Number.isSafeInteger(user) ||
-    user <= 0 ||
-    !Number.isSafeInteger(chat) ||
-    chat <= 0
-  )
-    throw new Error('Invalid Telegram configuration');
-  return { token, user, chat };
-}
-
 export const config = {
   dbPath: optional('PORTCALL_DB_PATH') ?? join(homedir(), '.local', 'share', 'portcall', 'portcall.db'),
-  telegram: telegram(),
   approvalMs: integer('PORTCALL_APPROVAL_MS', 60_000),
   /** TCP port to listen on. */
   port: integer('PORTCALL_PORT', 7100),

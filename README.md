@@ -235,7 +235,7 @@ otherwise start reporting renames between unrelated ones.
 
 ### KIS
 
-[미국 주식 기능 및 맥사장 설정 가이드](docs/us-investing.md) covers the US market tools,
+[미국 주식 기능 및 헤르메스 설정 가이드](docs/us-investing.md) covers the US market tools,
 daily SQLite records, analysis, alerts and report previews. Brokerage calls remain
 read-only. The local `portfolio_configure` tool writes preferences. Investment
 message delivery and streaming are disabled by default.
@@ -442,30 +442,35 @@ Use a Markdown path for note edits and deletions. To replace an image use
 covers these operations only. A client with edit access can still replace
 the contents of a Markdown file.
 
-1. Create a dedicated bot with BotFather, start a private conversation and
-   set the token, your numeric Telegram user ID and the private chat ID in
-   the service environment. Only one process should poll this bot. Remove
-   any existing webhook before using [long polling](https://core.telegram.org/bots/api#getupdates).
-   The macOS LaunchAgent `com.portcall.gateway` can alternatively read a
-   login Keychain generic password with service `com.portcall.gateway.telegram`,
-   account `approval` and value `token|userId|chatId`. Explicit Telegram
-   settings take precedence. Other processes skip this lookup. The detailed
-   health response reports polling under `telegram` and delivery retries
-   under `telegramDelivery`. A connected poller can still have messages
-   awaiting retry. `retrying` means at least one delivery failed and is
-   still pending for this recipient. `clear` means no retries are pending.
-   `unknown` means the queue could not be read. Both fields show `disabled`
-   when the bot is off.
-2. Without Telegram settings, protected operations return an error. Incomplete
-   settings fail startup. For a first check, use an isolated Vault, database,
-   free loopback port and bot. Request deletion of a disposable note and
-   decline it. Check the note still exists, then request again and approve.
-3. A request returns an ID, state and expiry in Unix milliseconds. Use
+### Hermes default profile
+
+For an existing Hermes Telegram bot, install the user plugin in
+`integrations/hermes/portcall-approvals` in the default profile and enable it
+through Hermes. The local operator pins a single bot ID and private chat in
+`hermes_route` and rebinds investment delivery to that recipient separately.
+Only Hermes receives updates. Portcall invokes
+ `hermes --profile default portcall-deliver` with JSON
+on stdin. The plugin checks the bot and private destination before sending and
+records investment messages in the direct session. Approval buttons and
+receipts stay out of the agent transcript. No bot token is copied into SQLite.
+
+Only the plugin's `pc1:` button handler forwards clicks through the owner-only
+Unix socket in `~/.local/share/portcall`. A pending button has a random one-use
+value that is invalidated by a Portcall restart. Wait for expiry and request
+again if the original keyboard was already delivered. The health value
+`hermes-listening` means the local socket is ready. It cannot confirm the
+remote Telegram connection. `hermes-offline` means it is unavailable.
+
+Without a pinned Hermes route, protected operations are blocked and reports
+are disabled. The detailed health response shows delivery retries under
+`telegramDelivery` (`retrying`, `clear`, `unknown` or `disabled`).
+
+1. A request returns an ID, state and expiry in Unix milliseconds. Use
    `approval_status` with the ID or `approval_list` for recent requests.
    Only a button on the matching private message can approve the operation.
    Telegram receives the operation summary and relative paths. A replacement
    sends the size and digest, with the actual bytes kept locally while pending.
-4. A restart resumes unexpired requests. An interrupted execution becomes
+2. A restart resumes unexpired requests. An interrupted execution becomes
    `UNKNOWN`. Check the actual file before requesting another operation.
    Notification retries never repeat a file change.
 
@@ -473,7 +478,7 @@ the contents of a Markdown file.
 
 One process owns a local SQLite database in WAL mode. Keep it outside the
 Vault, import roots and source checkout. Use a private directory. The file
-contains approval history, pending operations, Telegram polling progress,
+contains approval history, pending operations, the Hermes destination,
 authentication failures, active blocks and cached prices. The schema is
 migrated on startup. An unreadable or newer database stops startup.
 
@@ -495,9 +500,6 @@ All host-specific values come from the environment.
 | `PORTCALL_VAULT_PATH` | *(required)* | Absolute path to the Obsidian vault to serve |
 | `PORTCALL_VAULT_IMPORT_DIRS` | *(unset)* | Colon-separated folders `write_image` may copy from, `~/` expanded. Unset means none |
 | `PORTCALL_DB_PATH` | `~/.local/share/portcall/portcall.db` | Absolute SQLite path |
-| `PORTCALL_TELEGRAM_TOKEN` | *(unset)* | Bot token |
-| `PORTCALL_TELEGRAM_USER_ID` | *(unset)* | Numeric approver ID |
-| `PORTCALL_TELEGRAM_CHAT_ID` | *(unset)* | Numeric private chat ID |
 | `PORTCALL_APPROVAL_MS` | `60000` | Approval lifetime in milliseconds |
 | `PORTCALL_MACBOOK_APPS` | `true` | Set to `off` to hide running app names by disabling `macbook_memory_apps` |
 | `PORTCALL_PORT` | `7100` | TCP port |
@@ -618,7 +620,7 @@ src/
   db/                  SQLite schema, connections and guard persistence
   shared/tools.ts      MCP results and schema-checked tool invocation
   approval/            shared query tools, decisions and SQLite audit store
-  telegram/            Bot API client, message templates, polling and offset store
+  telegram/            Hermes delivery, approval socket and message templates
   routes.ts            mount resolution and URL normalisation
   auth.ts              bearer token check
   config.ts            environment parsing

@@ -136,7 +136,7 @@ export async function render(
   const extended = k === 'week' || k === 'month';
   const { time } = marketClock(new Date(s.at));
   const header = [
-    '맥사장 · ' + labels[k] + ' 리포트',
+    '헤르메스 · ' + labels[k] + ' 리포트',
     dateLabel(s.date) + ' ' + time.slice(0, 2) + ':' + time.slice(2) + ' 뉴욕 기준',
   ];
   if (extended) header.push('집계 기간  ' + dateLabel(periodStart) + ' ~ ' + dateLabel(s.date));
@@ -241,7 +241,7 @@ export function alertText(rule: Rule, value: number) {
     exDividendDays: ['배당락까지', '일'],
   }[rule.metric] as [string, string];
   return [
-    '맥사장 · ' + rule.symbol + ' 알림',
+    '헤르메스 · ' + rule.symbol + ' 알림',
     name + '  ' + amount(value) + unit,
     '설정 조건  ' + rule.threshold + unit + ' ' + (rule.op === 'gte' ? '이상' : '이하'),
   ].join('\n');

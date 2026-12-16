@@ -1,44 +1,37 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Approvals } from '../approval/service.js';
 import { log } from '../log.js';
-import { telegramClient } from './client.js';
 import { messageBody } from './messages.js';
-import { telegramStore } from './store.js';
+import { hermesDelivery, type HermesRoute } from './delivery.js';
+import { hermesButtons, listenHermes } from './hermes.js';
 
-interface Update {
-  update_id: number;
-  callback_query?: {
-    id: string;
-    from: { id: number };
-    message?: { message_id: number; chat: { id: number; type: string } };
-    data?: string;
-  };
-}
-
-export interface TelegramConfig {
-  token: string;
-  user: number;
-  chat: number;
-}
-
-export function telegramBot(db: DatabaseSync, service: Approvals, config: TelegramConfig, send = fetch) {
+export function telegramBot(
+  service: Approvals,
+  config: HermesRoute,
+  socketPath?: string,
+  executable?: string,
+) {
   const controller = new AbortController();
   const { signal } = controller;
-  const store = telegramStore(db, service.recipient!);
-  const api = telegramClient(config.token, signal, send);
+  const bridge = hermesButtons(service, config);
+  const hermes = hermesDelivery(config, signal, executable);
+  let listening = false;
+
+  async function sendReport(text: string) {
+    const body = { chat_id: config.chat, text, link_preview_options: { is_disabled: true } };
+    await hermes('report', body);
+  }
 
   async function deliver() {
     for (const job of service.outgoing()) {
       if (signal.aborted) return;
       try {
-        const body = messageBody(job, config.chat);
         if (job.message === null) {
           if (Date.now() >= job.expires) continue;
-          const sent = await api<{ message_id: number }>('sendMessage', body);
-          service.delivered(job.id, sent.message_id);
+          await bridge.deliver(job, (body) => hermes('approval', body));
         } else {
-          await api('editMessageText', body);
+          const body = messageBody(job, config.chat);
+          await hermes('receipt', body);
           service.notified(job.id);
         }
       } catch {
@@ -46,29 +39,6 @@ export function telegramBot(db: DatabaseSync, service: Approvals, config: Telegr
         service.retry(job.id);
         log.warn('Could not deliver Telegram message, will retry');
       }
-    }
-  }
-
-  let lastPoll = 0;
-  async function poll() {
-    const offset = store.offset();
-    const updates = await api<Update[]>('getUpdates', { offset, timeout: 20, allowed_updates: ['callback_query'] });
-    lastPoll = Date.now();
-    for (const update of updates) {
-      if (signal.aborted) return;
-      const query = update.callback_query;
-      const match = /^(yes|no):([0-9a-f-]{36})$/.exec(query?.data ?? '');
-      if (
-        query &&
-        match &&
-        query.from.id === config.user &&
-        query.message?.chat.type === 'private' &&
-        query.message.chat.id === config.chat
-      ) {
-        await service.decide(match[2]!, query.message.message_id, match[1] === 'yes');
-        await api('answerCallbackQuery', { callback_query_id: query.id }).catch(() => undefined);
-      }
-      store.advance(update.update_id);
     }
   }
 
@@ -85,10 +55,21 @@ export function telegramBot(db: DatabaseSync, service: Approvals, config: Telegr
     }
   }
 
-  let running: Promise<void[]> | undefined;
+  async function runHermes() {
+    const close = await listenHermes(bridge.receive, socketPath);
+    listening = true;
+    try {
+      await loop(deliver, 1000);
+    } finally {
+      listening = false;
+      await close();
+    }
+  }
+
+  let running: Promise<unknown> | undefined;
   return {
+    sendReport,
     deliver,
-    poll,
     deliveryStatus() {
       try {
         return service.hasRetries() ? 'retrying' : 'clear';
@@ -98,11 +79,10 @@ export function telegramBot(db: DatabaseSync, service: Approvals, config: Telegr
       }
     },
     status() {
-      if (!lastPoll) return 'connecting';
-      return Date.now() - lastPoll < 60_000 ? 'connected' : 'stale';
+      return listening ? 'hermes-listening' : 'hermes-offline';
     },
     start() {
-      running ??= Promise.all([loop(poll, 0), loop(deliver, 1000)]);
+      running ??= loop(runHermes, 5000);
     },
     async stop() {
       controller.abort();

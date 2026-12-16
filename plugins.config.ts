@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { Approvals } from './src/approval/service.js';
 import { openDatabase } from './src/db/database.js';
 import { portfolioStore } from './src/portfolio/store.js';
-import { telegramClient } from './src/telegram/client.js';
+import { hermesRoute } from './src/telegram/delivery.js';
 import { telegramBot } from './src/telegram/bot.js';
 import { boolean, optional, required, config } from './src/config.js';
 import { kisPlugin } from './src/plugins/kis/index.js';
@@ -60,14 +60,14 @@ function vaultImportRoots(): string[] {
 }
 
 export const db = openDatabase(config.dbPath);
-const tg = config.telegram;
-const recipient = tg ? [tg.token.split(':')[0], tg.user, tg.chat].join(':') : undefined;
+const tg = hermesRoute(db);
+const recipient = tg ? [tg.bot, tg.user, tg.chat].join(':') : undefined;
 const approvals = new Approvals(db, recipient, config.approvalMs);
-export const bot = tg && telegramBot(db, approvals, tg);
+export const bot = tg && telegramBot(approvals, tg);
 
 const account = kisAppKey ? kisAccount() : undefined;
 const boundDelivery = Boolean(
-  account && recipient && tg && tg.chat === tg.user && portfolioStore(db, account).allowsDelivery(recipient),
+  account && recipient && portfolioStore(db, account).allowsDelivery(recipient),
 );
 
 export const plugins: Plugin[] = [
@@ -90,17 +90,7 @@ export const plugins: Plugin[] = [
           account,
           stream: boolean('KIS_STREAM', false),
           hts: optional('KIS_HTS_ID'),
-          sendReport:
-            tg && boolean('PORTCALL_INVESTMENT_DELIVERY', boundDelivery)
-              ? async (text) => {
-                  const send = telegramClient(tg.token, new AbortController().signal, fetch);
-                  await send('sendMessage', {
-                    chat_id: tg.chat,
-                    text,
-                    link_preview_options: { is_disabled: true },
-                  });
-                }
-              : undefined,
+          sendReport: boolean('PORTCALL_INVESTMENT_DELIVERY', boundDelivery) ? bot?.sendReport : undefined,
           path: 'kis',
         }),
       ]),

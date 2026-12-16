@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { backup } from 'node:sqlite';
-import { mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
+import { connect } from 'node:net';
+import { mkdir, mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -20,13 +21,16 @@ test('atomic decisions, expiry, interrupted execution and backup recovery', asyn
   const db = openDatabase(file);
   assert.equal((await stat(file)).mode & 0o077, 0);
   assert.equal(db.prepare('PRAGMA journal_mode').get()!['journal_mode'], 'wal');
+  const migrations = db.prepare('SELECT version FROM schema_migrations ORDER BY version');
+  const before = migrations.all();
+  assert.ok(before.length);
   assert.throws(() =>
     transaction(db, () => {
       db.exec('DELETE FROM schema_migrations');
       throw new Error('rollback');
     }),
   );
-  assert.equal(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()!['n'], 2);
+  assert.deepEqual(migrations.all(), before);
   let now = 1;
   let calls = 0;
   const service = new Approvals(db, 'a', 10, () => now);
@@ -72,82 +76,35 @@ test('atomic decisions, expiry, interrupted execution and backup recovery', asyn
   restored.close();
 });
 
-test('Telegram binds the private user, chat and message, and retries only delivery', async () => {
-  const db = openDatabase(':memory:');
-  let now = Date.now();
-  const service = new Approvals(db, 'a', 60_000, () => now);
-  let calls = 0;
-  service.register('test', async () => {
-    calls++;
-    return 'SUCCEEDED';
-  });
-  const { id } = service.request('test', 'Test', {});
-  let updates: unknown[] = [];
-  let offset = 0;
-  let offline = true;
-  const bot = telegramBot(db, service, { token: '1:dummy', user: 1, chat: 2 }, async (url, options) => {
-    if (offline) throw new Error('Offline');
-    const method = String(url).split('/').at(-1);
-    if (method === 'getUpdates') offset = JSON.parse(String(options?.body)).offset;
-    return Response.json({ ok: true, result: method === 'getUpdates' ? updates : { message_id: 3 } });
-  });
-  await bot.deliver();
-  assert.equal(service.outgoing().length, 0);
-  assert.equal(bot.deliveryStatus(), 'retrying');
-  now += 5001;
-  offline = false;
-  await bot.deliver();
-  assert.equal(bot.deliveryStatus(), 'clear');
-  function update(i: number, user: number, chat: number, message: number, type = 'private') {
-    return {
-      update_id: i,
-      callback_query: {
-        id: String(i),
-        from: { id: user },
-        message: { message_id: message, chat: { id: chat, type } },
-        data: 'yes:' + id,
-      },
-    };
-  }
-  updates = [update(1, 4, 2, 3), update(2, 1, 5, 3), update(3, 1, 2, 4), update(4, 1, 2, 3, 'group')];
-  assert.equal(bot.status(), 'connecting');
-  await bot.poll();
-  assert.equal(bot.status(), 'connected');
-  assert.equal(calls, 0);
-  updates = [update(5, 1, 2, 3)];
-  await bot.poll();
-  assert.equal(offset, 5);
-  offline = true;
-  await bot.deliver();
-  assert.equal(service.outgoing().length, 0);
-  assert.equal(bot.deliveryStatus(), 'retrying');
-  now += 5001;
-  offline = false;
-  await bot.poll();
-  await bot.deliver();
-  assert.equal(bot.deliveryStatus(), 'clear');
-  assert.equal(calls, 1);
-  assert.equal(service.outgoing().length, 0);
-  db.close();
+test('upgrading removes obsolete polling state and preserves the Hermes route', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'pc-upgrade-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'test.db');
+  const old = openDatabase(file);
+  old.exec(`DELETE FROM schema_migrations WHERE version=4;
+    CREATE TABLE telegram_state(recipient TEXT PRIMARY KEY, offset INTEGER NOT NULL);
+    INSERT INTO telegram_state VALUES('legacy', 42);
+    INSERT INTO hermes_route VALUES(1,1,2);`);
+  old.close();
+  const db = openDatabase(file);
+  t.after(() => db.close());
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='telegram_state'").get(), undefined);
+  assert.equal(db.prepare('SELECT 1 AS ok FROM hermes_route WHERE bot=1 AND chat=2').get()?.['ok'], 1);
 });
 
-test('delivery failures survive polling and restart, then clear when an unsent request expires', async (t) => {
+test('delivery failures survive restart, then clear when an unsent request expires', async (t) => {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
   let now = Date.now();
-  const config = { token: '1:dummy', user: 1, chat: 2 };
-  const service = new Approvals(db, 'a', 60_000, () => now);
+  const config = { bot: 1, user: 2, chat: 2 };
+  const service = new Approvals(db, '1:2:2', 60_000, () => now);
   service.register('test', async () => 'SUCCEEDED');
   const { id } = service.request('test', 'Test', {});
-  const bot = telegramBot(db, service, config, async (url) =>
-    Response.json(String(url).endsWith('/getUpdates') ? { ok: true, result: [] } : { ok: false }),
-  );
+  const bot = telegramBot(service, config, undefined, '/missing/hermes');
   await bot.deliver();
-  await bot.poll();
-  assert.equal(bot.status(), 'connected');
   assert.equal(bot.deliveryStatus(), 'retrying');
   assert.equal(new Approvals(db, 'b', 60_000, () => now).hasRetries(), false);
-  const resumed = new Approvals(db, 'a', 60_000, () => now);
+  const resumed = new Approvals(db, '1:2:2', 60_000, () => now);
   assert.equal(resumed.hasRetries(), true);
   now += 60_000;
   assert.equal(resumed.hasRetries(), false);
@@ -200,7 +157,7 @@ test('Vault rejects a changed target, freezes replacement bytes and rechecks ref
   db.close();
 });
 
-test('real HTTP mounts share approval state and the Telegram poller handles both decisions', async (t) => {
+test('real HTTP mounts share approval state and Hermes handles both decisions', async (t) => {
   const vault = await makeVault();
   t.after(() => rm(vault, { recursive: true, force: true }));
   const env = { PORTCALL_VAULT_PATH: vault, PORTCALL_ALIAS_ROOT_MCP: '*' };
@@ -231,18 +188,39 @@ test('real HTTP mounts share approval state and the Telegram poller handles both
   } finally {
     await server.stop();
   }
-  server = await startServer({
-    ...env,
-    PORTCALL_TELEGRAM_TOKEN: '1:dummy',
-    PORTCALL_TELEGRAM_USER_ID: '123',
-    PORTCALL_TELEGRAM_CHAT_ID: '123',
-    NODE_OPTIONS: '--import=./test/telegram-fixture.mjs',
-  });
+  const home = await mkdtemp(join(tmpdir(), 'pc-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const file = join(home, 'test.db');
+  const db = openDatabase(file);
+  db.exec('INSERT INTO hermes_route VALUES(1,1,2)');
+  db.close();
+  await mkdir(join(home, '.local/bin'), { recursive: true });
+  await writeFile(join(home, '.local/bin/hermes'), `#!${process.execPath}
+    const fs = require('fs');
+    const {kind, body} = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const id = body.text.includes('beta.md') ? 2 : 1;
+    if (kind === 'approval') {
+      const button = body.reply_markup.inline_keyboard[0][id-1].callback_data;
+      fs.writeFileSync('button-' + id, button);
+    }
+    console.log(JSON.stringify({message_id:id, ok:true}));
+  `, { mode: 0o700 });
+  server = await startServer({ ...env, HOME: home, PORTCALL_DB_PATH: file });
   try {
     const health = await fetch(server.baseUrl + '/healthz');
     assert.equal((await health.json() as { telegramDelivery: string }).telegramDelivery, 'clear');
     const requests = await Promise.all([call('/mcp', 'delete_note', alpha), call('/vault/mcp', 'delete_note', beta)]);
     const [a, b] = requests.map((r) => JSON.parse(r.content[0]!.text));
+    for (const message of [1, 2]) {
+      const path = join(home, 'button-' + message);
+      for (let i = 0; i < 50 && !(await stat(path).catch(() => false)); i++) await delay(100);
+      const button = await readFile(path, 'utf8');
+      const socket = connect(join(home, '.local/share/portcall/hermes.sock'));
+      socket.write(JSON.stringify({ bot: 1, chat: 2, user: 2, message, button }) + '\n');
+      let reply = '';
+      for await (const data of socket) reply += data;
+      assert.equal(reply.trim(), 'ok');
+    }
     assert.equal(a.state, 'PENDING');
     const read = async (id: string) => JSON.parse((await call('/mcp', 'approval_status', { id })).content[0]!.text);
     for (let i = 0; i < 50; i++) {

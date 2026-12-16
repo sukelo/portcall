@@ -75,7 +75,7 @@ export function portfolio(
     client,
     account,
     options,
-    (f) => notify('fill-' + f.id, '맥사장 · ' + f.symbol + ' ' + f.quantity + '주 체결', Date.now()),
+    (f) => notify('fill-' + f.id, '헤르메스 · ' + f.symbol + ' ' + f.quantity + '주 체결', Date.now()),
     (t) => {
       if (!options.sendReport || !t.price) return;
       const c = preferences();
