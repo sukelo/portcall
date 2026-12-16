@@ -1,3 +1,4 @@
+import { result } from '../../shared/tools.js';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
@@ -83,13 +84,6 @@ function run(host: Host, command: { file: string; args: readonly string[] }): Pr
 function round(value: number, places: number): number {
   const scale = 10 ** places;
   return Math.round(value * scale) / scale;
-}
-
-function result(summary: string, data: Record<string, unknown>) {
-  return {
-    content: [{ type: 'text' as const, text: `${summary}\n\n${JSON.stringify(data, null, 2)}` }],
-    structuredContent: data,
-  };
 }
 
 async function readBattery(host: Host) {

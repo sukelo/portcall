@@ -160,6 +160,7 @@ describe('bearer authentication', () => {
     const body = (await (await fetch(`${server.baseUrl}/healthz`)).json()) as Record<string, unknown>;
     assert.equal(body.status, 'ok');
     assert.equal('mounts' in body, false);
+    assert.equal('telegramDelivery' in body, false);
   });
 
   test('the mount listing is served to a caller holding the token', async () => {
@@ -172,6 +173,7 @@ describe('bearer authentication', () => {
     const res = await fetch(`${server.baseUrl}/healthz`, { headers: { authorization: 'Bearer wrong-token-value' } });
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal('mounts' in body, false);
+    assert.equal('telegramDelivery' in body, false);
   });
 
   test('a request without a token is refused', async () => {

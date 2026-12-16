@@ -1,3 +1,5 @@
+import type { guardStore } from './db/guard.js';
+
 /**
  * Per-client abuse control.
  *
@@ -5,10 +7,6 @@
  * token was right — and "five wrong tokens" is a far sharper signal than "five
  * hundred requests". That judgement only exists here, so the lockout lives
  * here too.
- *
- * State is in memory and dies with the process. A restart forgives everyone,
- * which is the right trade for a gateway whose whole failure mode is locking
- * out its own owner.
  */
 
 export interface GuardOptions {
@@ -55,7 +53,7 @@ function recent(times: number[], since: number): number[] {
   return first === 0 ? times : times.slice(first);
 }
 
-export function createGuard(options: GuardOptions): Guard {
+export function createGuard(options: GuardOptions, store?: ReturnType<typeof guardStore>, started = Date.now()): Guard {
   const { failureLimit, windowMs, blockMs, rateLimit, rateWindowMs } = options;
   const entries = new Map<string, Entry>();
 
@@ -79,12 +77,18 @@ export function createGuard(options: GuardOptions): Guard {
     }
   }
 
-  let lastPrune = 0;
+  if (store) {
+    const { failures, blocks } = store.restore(started, windowMs);
+    for (const row of failures) entry(String(row['client'])).failures.push(Number(row['at']));
+    for (const row of blocks) entry(String(row['client'])).blockedUntil = Number(row['until_ms']);
+  }
+  let lastPrune = started;
 
   return {
     check(client, now) {
       if (now - lastPrune > rateWindowMs) {
         prune(now);
+        store?.prune(now, windowMs);
         lastPrune = now;
       }
 
@@ -123,8 +127,10 @@ export function createGuard(options: GuardOptions): Guard {
       if (state.failures.length >= failureLimit) {
         state.blockedUntil = now + blockMs;
         state.failures = [];
+        store?.failure(client, now, state.blockedUntil);
         return true;
       }
+      store?.failure(client, now, undefined);
       return false;
     },
 
@@ -133,7 +139,10 @@ export function createGuard(options: GuardOptions): Guard {
       // this, a long-lived connector would accumulate stray failures until an
       // unrelated hiccup locked it out.
       const state = entries.get(client);
-      if (state !== undefined) state.failures = [];
+      if (state?.failures.length) {
+        state.failures = [];
+        store?.clear(client);
+      }
     },
 
     blockedCount(now) {

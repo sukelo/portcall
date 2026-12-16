@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
-import { InMemoryTransport, Server } from '@modelcontextprotocol/server';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { createServer } from '@bitbonsai/mcpvault';
 
 import { historyTools } from '../src/plugins/vault/git.js';

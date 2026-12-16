@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,10 +8,12 @@ import { inProcess } from '../../adapters/inProcess.js';
 import type { Plugin } from '../../types.js';
 import { PAPER_BASE_URL, REAL_BASE_URL, createKisClient } from './client.js';
 import { createHistoryStore } from './history.js';
-import { registerTools, type KisAccount } from './tools.js';
+import { registerTools } from './tools.js';
+import type { KisAccount } from './account.js';
 import { createTokenStore } from './token.js';
 
 export interface KisPluginOptions {
+  db: DatabaseSync;
   /** App key from the KIS developer portal. */
   appKey: string;
   /** App secret paired with that key. */
@@ -26,7 +29,7 @@ export interface KisPluginOptions {
   account?: KisAccount | undefined;
   /** Where the access token is mirrored between restarts. */
   tokenCachePath?: string;
-  /** Where assembled price histories are kept between restarts. */
+  /** Import existing JSON series on first access. */
   historyCacheDir?: string;
 }
 
@@ -66,7 +69,7 @@ export function kisPlugin(options: KisPluginOptions): Plugin {
   // Built here for the same reason the token store is: `inProcess` makes a
   // fresh server per request, so a venue lookup held on the server instance
   // would be thrown away between calls.
-  const history = createHistoryStore({ client, cacheDir: historyCacheDir });
+  const history = createHistoryStore({ client, db: options.db, legacyDir: historyCacheDir });
 
   const factory = () => {
     const server = new McpServer({ name: 'portcall-kis', version: '0.1.0' });

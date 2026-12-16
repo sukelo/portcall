@@ -4,7 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import type { NodeIncomingMessageLike, NodeMcpRequestHandler } from '@modelcontextprotocol/node';
 
-import { plugins } from '../plugins.config.js';
+import { guardStore } from './db/guard.js';
+import { plugins, db, bot } from '../plugins.config.js';
 import { aggregatePlugin } from './aggregate.js';
 import { isAuthorized } from './auth.js';
 import { config } from './config.js';
@@ -23,7 +24,7 @@ const guard = createGuard({
   blockMs: config.guardBlockMs,
   rateLimit: config.guardRateLimit,
   rateWindowMs: config.guardRateWindowMs,
-});
+}, guardStore(db));
 
 /**
  * Only a loopback listener can vouch for `cf-connecting-ip`: nothing but the
@@ -145,6 +146,8 @@ const httpServer = createHttpServer((req: IncomingMessage, res: ServerResponse) 
             // same gate as the mount list: it is for whoever runs this, and it
             // would tell a caller whether their guessing had been noticed.
             blockedClients: guard.blockedCount(now),
+            telegram: bot?.status() ?? 'disabled',
+            telegramDelivery: bot?.deliveryStatus() ?? 'disabled',
           }
         : {}),
     });
@@ -192,6 +195,7 @@ const httpServer = createHttpServer((req: IncomingMessage, res: ServerResponse) 
 });
 
 httpServer.listen(config.port, config.host, () => {
+  bot?.start();
   log.info('portcall listening', {
     address: `http://${config.host}:${config.port}`,
     // Same reduction as the request lines: this banner lists every mount, so
@@ -210,9 +214,10 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     shuttingDown = true;
     log.info('shutting down', { signal });
 
+    const stopped = bot?.stop();
     httpServer.close(() => {
-      Promise.allSettled(served.map((plugin) => plugin.handler.close()))
-        .then(() => process.exit(0))
+      Promise.allSettled([stopped, ...served.map((plugin) => plugin.handler.close())])
+        .then(() => { db.close(); process.exit(0); })
         .catch(() => process.exit(1));
     });
 

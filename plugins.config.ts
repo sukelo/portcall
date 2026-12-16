@@ -7,7 +7,10 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { boolean, optional, required } from './src/config.js';
+import { Approvals } from './src/approval/service.js';
+import { openDatabase } from './src/db/database.js';
+import { telegramBot } from './src/telegram/bot.js';
+import { boolean, optional, required, config } from './src/config.js';
 import { kisPlugin } from './src/plugins/kis/index.js';
 import { macbookPlugin } from './src/plugins/macbook/index.js';
 import { vaultPlugin } from './src/plugins/vault/index.js';
@@ -54,8 +57,15 @@ function vaultImportRoots(): string[] {
     .map((entry) => (entry.startsWith('~/') ? join(homedir(), entry.slice(2)) : entry));
 }
 
+export const db = openDatabase(config.dbPath);
+const tg = config.telegram;
+const recipient = tg ? [tg.token.split(':')[0], tg.user, tg.chat].join(':') : undefined;
+const approvals = new Approvals(db, recipient, config.approvalMs);
+export const bot = tg && telegramBot(db, approvals, tg);
+
 export const plugins: Plugin[] = [
   vaultPlugin({
+    approvals,
     vaultPath: required('PORTCALL_VAULT_PATH'),
     path: 'vault',
     importRoots: vaultImportRoots(),
@@ -67,6 +77,7 @@ export const plugins: Plugin[] = [
     ? []
     : [
         kisPlugin({
+          db,
           appKey: kisAppKey,
           appSecret: required('KIS_APP_SECRET'),
           account: kisAccount(),

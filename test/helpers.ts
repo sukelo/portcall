@@ -48,41 +48,59 @@ export async function startServer(env: Record<string, string>): Promise<RunningS
   const port = await freePort();
   const vaultPath = env.PORTCALL_VAULT_PATH ?? (await makeVault());
 
-  // Start from a clean slate so the developer's own PORTCALL_* vars cannot leak in.
+  const data = await mkdtemp(join(tmpdir(), 'portcall-data-'));
+  // Keep inherited credentials and production caches out of the child.
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !key.startsWith('PORTCALL_')) childEnv[key] = value;
+    if (value !== undefined && !key.startsWith('PORTCALL_') && !key.startsWith('KIS_')) childEnv[key] = value;
   }
 
-  const child: ChildProcess = spawn(
-    process.execPath,
-    ['dist/src/server.js'],
-    {
-      cwd: process.cwd(),
-      env: { ...childEnv, ...env, PORTCALL_PORT: String(port), PORTCALL_VAULT_PATH: vaultPath },
-      stdio: ['ignore', 'pipe', 'pipe'],
+  const child: ChildProcess = spawn(process.execPath, ['dist/src/server.js'], {
+    cwd: process.cwd(),
+    env: {
+      ...childEnv,
+      PORTCALL_DB_PATH: join(data, 'test.db'),
+      XDG_CACHE_HOME: data,
+      ...env,
+      PORTCALL_PORT: String(port),
+      PORTCALL_VAULT_PATH: vaultPath,
     },
-  );
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 
   let output = '';
-  child.stdout?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
-  child.stderr?.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  child.stdout?.on('data', (chunk: Buffer) => {
+    output += chunk.toString();
+  });
+  child.stderr?.on('data', (chunk: Buffer) => {
+    output += chunk.toString();
+  });
 
   const baseUrl = `http://127.0.0.1:${port}`;
   const exited = new Promise<never>((_, reject) => {
     child.once('exit', (code) => reject(new Error(`server exited early (code ${code}):\n${output}`)));
   });
 
-  await Promise.race([waitForHealth(baseUrl), exited]);
+  async function cleanup() {
+    if (child.exitCode === null && child.signalCode === null) {
+      const ended = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      child.kill('SIGTERM');
+      await ended;
+    }
+    await rm(data, { recursive: true, force: true });
+    if (env.PORTCALL_VAULT_PATH === undefined) await rm(vaultPath, { recursive: true, force: true });
+  }
+  try {
+    await Promise.race([waitForHealth(baseUrl), exited]);
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 
   return {
     baseUrl,
     output: () => output,
-    stop: async () => {
-      child.kill('SIGTERM');
-      await new Promise<void>((resolve) => child.once('exit', () => resolve()));
-      if (env.PORTCALL_VAULT_PATH === undefined) await rm(vaultPath, { recursive: true, force: true });
-    },
+    stop: cleanup,
   };
 }
 

@@ -1,3 +1,5 @@
+import { approvalTools } from './approval.js';
+import type { Approvals } from '../../approval/service.js';
 import { createServer } from '@bitbonsai/mcpvault';
 
 import { inProcess } from '../../adapters/inProcess.js';
@@ -7,6 +9,7 @@ import { imageTools } from './image.js';
 import { mergeTools } from './merge.js';
 
 export interface VaultPluginOptions {
+  approvals: Approvals;
   /** Absolute path to the Obsidian vault to serve. */
   vaultPath: string;
   /** Mount segment. Defaults to `vault`, serving `/vault/mcp`. */
@@ -34,7 +37,9 @@ export interface VaultPluginOptions {
 export function vaultPlugin(options: VaultPluginOptions): Plugin {
   const { vaultPath, path = 'vault', readOnly = false, importRoots = [] } = options;
   const name = `mcpvault(${path})`;
-  const extras = [...imageTools({ vaultPath, readOnly, importRoots }), ...historyTools({ vaultPath })];
+  const images = readOnly ? imageTools({ vaultPath, readOnly }) :
+    approvalTools({ vaultPath, importRoots }, options.approvals);
+  const extras = [...images, ...historyTools({ vaultPath })];
 
   const factory = () =>
     mergeTools(() => createServer(vaultPath, { readOnly }), extras, {

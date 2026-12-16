@@ -1,6 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { openDatabase } from '../src/db/database.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -76,14 +77,14 @@ function fakeKis(series: Record<string, string[]>): Fake {
 }
 
 async function store(client: KisClient) {
-  const cacheDir = await mkdtemp(join(tmpdir(), 'portcall-history-'));
-  return { store: createHistoryStore({ client, cacheDir }), cacheDir };
+  const db = openDatabase(':memory:');
+  return { store: createHistoryStore({ client, db }), db };
 }
 
 describe('assembling a long history', () => {
   test('pages backwards until the series runs out, then keeps it', async () => {
     const kis = fakeKis({ NAS: sessions(250, '20260918') });
-    const { store: history, cacheDir } = await store(kis.client);
+    const { store: history, db } = await store(kis.client);
 
     const series = await history.get({ symbol: 'SOXX' });
 
@@ -91,11 +92,7 @@ describe('assembling a long history', () => {
     assert.equal(series.bars[0]![0] < series.bars.at(-1)![0], true, 'oldest first');
     assert.equal(series.complete, true, 'the walk reached the end of what KIS holds');
     assert.ok(series.fetched >= 3, `250 bars is at least three pages, spent ${series.fetched}`);
-    assert.deepEqual(
-      (await readdir(cacheDir)).filter((name) => name.endsWith('.tmp')),
-      [],
-      'the cache is renamed into place, not left aside',
-    );
+    assert.equal(db.prepare('SELECT count(*) AS n FROM kis_price_bars').get()!['n'], 250);
   });
 
   test('a repeat request spends one call, not forty-eight', async () => {
@@ -238,4 +235,24 @@ describe('finding the venue a symbol lists on', () => {
       await assert.rejects(() => history.get({ symbol }), /usable ticker/, symbol);
     }
   });
+});
+
+test('legacy bars survive import, concurrent refresh and a fresh connection', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'portcall-history-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dates = sessions(150, '20260918');
+  const kis = fakeKis({ NAS: dates });
+  const bars = dates.map((date,i) => [date, '1','2','0', (100+i).toFixed(2),'1']);
+  const file = join(dir, 'ABC-day.json');
+  await writeFile(file, JSON.stringify({ symbol:'ABC', exchange:'NAS', period:'day', adjusted:true, complete:true, bars }));
+  const db = openDatabase(join(dir, 'data.db'));
+  const history = createHistoryStore({ client:kis.client, db, legacyDir:dir });
+  const results = await Promise.all([history.get({symbol:'ABC'}), history.get({symbol:'ABC'})]);
+  assert.equal(kis.calls.length, 2);
+  assert.deepEqual(results[0]!.bars.slice(0,50), bars.slice(0,50));
+  db.close();
+  const reopened = openDatabase(join(dir, 'data.db'));
+  const reloaded = await createHistoryStore({client:kis.client, db:reopened}).get({symbol:'ABC'});
+  assert.deepEqual(reloaded.bars, results[1]!.bars);
+  reopened.close();
 });

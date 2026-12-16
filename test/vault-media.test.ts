@@ -10,7 +10,7 @@ import {
   parseDimensions,
   sniffFormat,
 } from '../src/plugins/vault/media.js';
-import { drain, isPrivateAddress } from '../src/plugins/vault/image.js';
+import { drain, isPrivateAddress } from '../src/plugins/vault/image-source.js';
 import { canvasRefs, frontmatterRefs, insideVault, parseEmbeds, resolveTarget } from '../src/plugins/vault/paths.js';
 
 function pngHeader(width: number, height: number): Buffer {

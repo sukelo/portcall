@@ -1,28 +1,12 @@
 import { Server } from '@modelcontextprotocol/server';
 import type { CallToolResult, ListToolsResult, Tool } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { isImagePath } from './media.js';
 
 import { openUpstream } from '../../adapters/upstream.js';
 import type { Upstream } from '../../adapters/upstream.js';
 
-export type ToolResult = CallToolResult;
-
-export interface ToolAnnotations {
-  readOnlyHint?: boolean;
-  destructiveHint?: boolean;
-  idempotentHint?: boolean;
-  openWorldHint?: boolean;
-}
-
-/** A tool this project adds alongside the ones an upstream server already serves. */
-export interface ExtraTool<Args = never> {
-  name: string;
-  title: string;
-  description: string;
-  schema: z.ZodType<Args>;
-  annotations: ToolAnnotations;
-  run: (args: Args) => Promise<ToolResult>;
-}
+import { invoke, type RegisteredTool } from '../../shared/tools.js';
 
 /** A schema failure reads as prose, not as the issue array behind it. */
 function explain(error: unknown): string {
@@ -34,7 +18,7 @@ function explain(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function describe(tool: ExtraTool<never>): Tool {
+function describe(tool: RegisteredTool): Tool {
   const { $schema: _ignored, ...inputSchema } = z.toJSONSchema(tool.schema, { io: 'input' }) as Record<string, unknown>;
   return {
     name: tool.name,
@@ -55,7 +39,7 @@ function describe(tool: ExtraTool<never>): Tool {
  */
 export function mergeTools(
   buildUpstream: () => Server,
-  extras: readonly ExtraTool<never>[],
+  extras: readonly RegisteredTool[],
   serverInfo: { name: string; version: string },
 ): Server {
   const server = new Server(serverInfo, { capabilities: { tools: {} } });
@@ -66,18 +50,33 @@ export function mergeTools(
   server.setRequestHandler('tools/list', async (): Promise<ListToolsResult> => {
     const listed = await (await connect()).call('tools/list', {});
     const inherited = Array.isArray(listed['tools']) ? (listed['tools'] as Tool[]) : [];
-    return { tools: [...inherited, ...extras.map(describe)] };
+    return { tools: [...inherited.filter((t) => !owned.has(t.name)), ...extras.map(describe)] };
   });
 
   server.setRequestHandler('tools/call', async (request): Promise<CallToolResult> => {
     const tool = owned.get(request.params.name);
     if (tool === undefined) {
+      const { name, arguments: args } = request.params;
+      if (
+        ['write_note', 'patch_note', 'update_frontmatter', 'manage_tags'].includes(name) &&
+        (typeof args?.['path'] !== 'string' || !/\.md$/i.test(args['path'].trim()))
+      ) {
+        return { isError: true, content: [{ type: 'text', text: 'Note edits require a Markdown path.' }] };
+      }
+      if (
+        (name === 'move_file' || name === 'move_note') &&
+        args?.['overwrite'] &&
+        typeof args['newPath'] === 'string' &&
+        isImagePath(args['newPath'].trim())
+      ) {
+        return { isError: true, content: [{ type: 'text', text: 'Use write_image to request an image replacement.' }] };
+      }
       const forwarded = await (await connect()).call('tools/call', { ...request.params });
       return forwarded as CallToolResult;
     }
 
     try {
-      return await tool.run(tool.schema.parse(request.params.arguments ?? {}) as never);
+      return await invoke(tool, request.params.arguments ?? {});
     } catch (error) {
       // An invalid argument or a missing file is the caller's to fix, so it
       // comes back as tool output rather than a protocol error.

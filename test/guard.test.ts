@@ -1,3 +1,5 @@
+import { openDatabase } from '../src/db/database.js';
+import { guardStore } from '../src/db/guard.js';
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -128,4 +130,21 @@ describe('client identity', () => {
     assert.equal(isLoopback('::1'), true);
     assert.equal(isLoopback('0.0.0.0'), false);
   });
+});
+
+test('restart retains failures and blocks, clears success and forgets expired entries', () => {
+  const db = openDatabase(':memory:');
+  const start = (now: number) => createGuard(OPTIONS,guardStore(db),now);
+  let guard = start(1000);
+  for(const client of ['a','b']) {
+    guard.recordFailure(client,1000);
+    guard.recordFailure(client,1001);
+  }
+  guard.recordSuccess('b');
+  guard = start(1002);
+  assert.equal(guard.recordFailure('a',1002),true);
+  assert.equal(guard.recordFailure('b',1002),false);
+  assert.equal(start(1003).check('a',1003).allowed,false);
+  assert.equal(start(301002).check('a',301002).allowed,true);
+  db.close();
 });

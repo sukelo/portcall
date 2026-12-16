@@ -13,3 +13,7 @@ NOTES.local.md
 
 # OS / editor
 .DS_Store
+
+# Local SQLite state and journal files
+*.db
+*.db-*

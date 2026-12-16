@@ -74,9 +74,9 @@ deliver a request, so nothing else can forge the header. Bound to a public
 interface the header is ignored and the socket address is used instead;
 believing it there would let one caller be blocked under another's address.
 
-State is in memory and dies with the process, so a restart forgives everyone.
-That is deliberate: the worst outcome for a personal gateway is locking out
-its owner.
+Failed attempts and active blocks survive restarts in SQLite. A successful
+authentication clears that client's failed attempts. Rate counters stay in
+memory. A write failure is logged and the running guard retains its state.
 
 ## Plugins
 
@@ -347,8 +347,11 @@ cannot be seen from the outside.
 tool should hand back. Nineteen years of daily bars is 4,801 of them, which
 is forty-nine round trips at a hundred a page — tolerable once, absurd on
 every request, and the answer never changes: a bar from 2014 is settled. So
-the series is assembled once into `~/.cache/portcall/history/`, and after
-that only its tail is refreshed.
+the series is assembled in SQLite and subsequent requests refresh the tail.
+On the first lookup for each series Portcall checks the old JSON file under
+`$XDG_CACHE_HOME/portcall/history/` (default `~/.cache/portcall/history/`).
+Valid rows are imported in a transaction. The original stays in place for
+rollback. The access token continues to use its separate private cache.
 
 Three things follow from that, and each is a thing that would otherwise be
 quietly wrong:
@@ -422,6 +425,60 @@ just-opened-but-silent SSE stream indefinitely. For the streams that do occur,
 `PORTCALL_KEEPALIVE_MS` controls the SSE comment-frame interval; lower it if a
 proxy in front is buffering.
 
+## Telegram approvals
+
+The writable Vault mount and its root alias require approval for
+`delete_note`, `delete_image` and replacing an existing file with
+`write_image`. New image uploads and Markdown edits remain immediate.
+Use a Markdown path for note edits and deletions. To replace an image use
+`write_image` instead of moving a file with overwrite enabled. Approval
+covers these operations only. A client with edit access can still replace
+the contents of a Markdown file.
+
+1. Create a dedicated bot with BotFather, start a private conversation and
+   set the token, your numeric Telegram user ID and the private chat ID in
+   the service environment. Only one process should poll this bot. Remove
+   any existing webhook before using [long polling](https://core.telegram.org/bots/api#getupdates).
+   The macOS LaunchAgent `com.portcall.gateway` can alternatively read a
+   login Keychain generic password with service `com.portcall.gateway.telegram`,
+   account `approval` and value `token|userId|chatId`. Explicit Telegram
+   settings take precedence. Other processes skip this lookup. The detailed
+   health response reports polling under `telegram` and delivery retries
+   under `telegramDelivery`. A connected poller can still have messages
+   awaiting retry. `retrying` means at least one delivery failed and is
+   still pending for this recipient. `clear` means no retries are pending.
+   `unknown` means the queue could not be read. Both fields show `disabled`
+   when the bot is off.
+2. Without Telegram settings, protected operations return an error. Incomplete
+   settings fail startup. For a first check, use an isolated Vault, database,
+   free loopback port and bot. Request deletion of a disposable note and
+   decline it. Check the note still exists, then request again and approve.
+3. A request returns an ID, state and expiry in Unix milliseconds. Use
+   `approval_status` with the ID or `approval_list` for recent requests.
+   Only a button on the matching private message can approve the operation.
+   Telegram receives the operation summary and relative paths. A replacement
+   sends the size and digest, with the actual bytes kept locally while pending.
+4. A restart resumes unexpired requests. An interrupted execution becomes
+   `UNKNOWN`. Check the actual file before requesting another operation.
+   Notification retries never repeat a file change.
+
+## Database and recovery
+
+One process owns a local SQLite database in WAL mode. Keep it outside the
+Vault, import roots and source checkout. Use a private directory. The file
+contains approval history, pending operations, Telegram polling progress,
+authentication failures, active blocks and cached prices. The schema is
+migrated on startup. An unreadable or newer database stops startup.
+
+Use an SQLite online backup (for example, Node's `node:sqlite` backup API)
+to a new file in a private directory. Copying a live main file alone can
+omit changes in the WAL. Verify the backup with `PRAGMA integrity_check`
+and expect one row containing `ok`. To restore, stop the service, preserve
+the original database and its sidecars together, and use the verified copy
+under a fresh filename. Before reconnecting Telegram, let any pending
+requests in the snapshot expire and reconcile operations since the backup.
+Keep the previous database until read and write checks pass.
+
 ## Configuration
 
 All host-specific values come from the environment.
@@ -430,6 +487,11 @@ All host-specific values come from the environment.
 |---|---|---|
 | `PORTCALL_VAULT_PATH` | *(required)* | Absolute path to the Obsidian vault to serve |
 | `PORTCALL_VAULT_IMPORT_DIRS` | *(unset)* | Colon-separated folders `write_image` may copy from, `~/` expanded. Unset means none |
+| `PORTCALL_DB_PATH` | `~/.local/share/portcall/portcall.db` | Absolute SQLite path |
+| `PORTCALL_TELEGRAM_TOKEN` | *(unset)* | Bot token |
+| `PORTCALL_TELEGRAM_USER_ID` | *(unset)* | Numeric approver ID |
+| `PORTCALL_TELEGRAM_CHAT_ID` | *(unset)* | Numeric private chat ID |
+| `PORTCALL_APPROVAL_MS` | `60000` | Approval lifetime in milliseconds |
 | `PORTCALL_MACBOOK_APPS` | `true` | Set to `off` to hide running app names by disabling `macbook_memory_apps` |
 | `PORTCALL_PORT` | `7100` | TCP port |
 | `PORTCALL_HOST` | `127.0.0.1` | Bind interface |
@@ -546,6 +608,10 @@ src/
   server.ts            HTTP entry point, wiring, health, shutdown
   aggregate.ts         combined tool listing and dispatch at /mcp
   guard.ts             client rate limits and authentication lockouts
+  db/                  SQLite schema, connections and guard persistence
+  shared/tools.ts      MCP results and schema-checked tool invocation
+  approval/            shared query tools, decisions and SQLite audit store
+  telegram/            Bot API client, message templates, polling and offset store
   routes.ts            mount resolution and URL normalisation
   auth.ts              bearer token check
   config.ts            environment parsing
@@ -558,8 +624,14 @@ src/
     vault/             mcpvault plus image and history tools
       index.ts         plugin factory
       merge.ts         fronts mcpvault so extra tools share the mount
-      image.ts         read_image, find_images, write_image, delete_image
+      approval.ts      file checks and execution after approval
+      image.ts         reading, listing and registration
+      image-write.ts   saved images, embeds and deletion
+      image-source.ts  local imports, downloads and size limits
+      image-references.ts  links from notes and canvases
       git.ts           vault_changes, note_history, note_diff, note_at
+      git-history.ts   Git commands, revisions and path resolution
+      git-parse.ts     diff and history output parsers
       media.ts         format sniffing, header dimensions, sips re-encoding
       paths.ts         vault confinement, walking, embed/frontmatter/canvas refs
     macbook/           Mac status and app memory usage
@@ -567,8 +639,19 @@ src/
       index.ts         plugin factory, process-lifetime token store and client
       client.ts        quotation allowlist, headers, throttle, error mapping
       history.ts       cached long price series, paging, split detection
+      history-store.ts SQLite bars and legacy JSON import
       token.ts         access-token cache (memory + disk)
-      tools.ts         quotation and account tools
+      tools.ts         registration order and optional tool groups
+      quotation.ts     quotes and daily prices
+      daily.ts         shared price requests for quotes and history
+      orderbook.ts     bid and ask levels
+      market.ts        index and exchange rate charts
+      account.ts       balance, holdings, executions and realised P&L
+      dividends.ts     declared dividends and calendar matching
+      history-tool.ts  CSV rendering and limits
+      response.ts      field mapping, account ID removal and page handling
+      schema.ts        common inputs and read-only annotations
+      dates.ts         Korean business dates
 plugins.config.ts      which plugins mount at which paths
 test/
   integration.test.ts  black-box tests against the built server
@@ -580,8 +663,11 @@ test/
   auth.test.ts         bearer token check
   kis-token.test.ts    token caching, single-flight, restart reload
   kis-client.test.ts   allowlist, headers, paging, KIS error surfacing
-  kis-tools.test.ts    the tool set, read-only hints, Korean business dates,
-                       the order book ladder, chart-range coverage, CSV history
+  approval.test.ts     decisions, delivery retries, recovery and HTTP integration
+  kis-tools.test.ts    tool availability, account fields and date defaults
+  kis-quotation.test.ts  request parameters, order book and chart coverage
+  kis-dividends.test.ts  rights and calendar data
+  kis-history-tool.test.ts  CSV output and clipping
   kis-history.test.ts  paging, the disk cache, split detection, venue lookup
   vault-media.test.ts  header parsing, format sniffing, reference extraction,
                        extension aliases, the private-address filter, download caps
